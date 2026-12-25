@@ -51,8 +51,8 @@ const formNotices = {
   "payment-edit-failed": { kind: "bad", text: "Payment was not updated. Check the amount and receiving account, then try again." },
   "charge-saved": { kind: "good", text: "Charge added." },
   "charge-failed": { kind: "bad", text: "Charge was not added. Check the date, amount and any existing charge for this period." },
-  "rent-carried": { kind: "good", text: "The unpaid rent was moved to this month." },
-  "rent-carry-failed": { kind: "bad", text: "The rent could not be moved. Review the remaining balance and try again." },
+  "rent-carried": { kind: "good", text: "The unpaid balance was moved to this month." },
+  "rent-carry-failed": { kind: "bad", text: "The balance could not be moved. Review the remaining amount and try again." },
   "phone-saved": { kind: "good", text: "Tenant phone number updated." },
   "complaint-saved": { kind: "good", text: "Complaint saved." },
   "complaint-status-updated": { kind: "good", text: "Complaint status updated." },
@@ -445,16 +445,16 @@ const server = http.createServer(async (req, res) => {
       if (!body) { res.writeHead(404); return res.end("Not found"); }
       return sendHtml(res, 200, layout({ title: "Manage due", active: "/rent", user, body, flash }));
     }
-    const carryRentMatch = path.match(/^\/rent\/charge\/(\d+)\/carry-forward$/);
-    if (carryRentMatch && req.method === "POST") {
+    const carryChargeMatch = path.match(/^\/rent\/charge\/(\d+)\/carry-forward$/);
+    if (carryChargeMatch && req.method === "POST") {
       const form = await parseForm(req);
-      const id = carryRentMatch[1];
+      const id = carryChargeMatch[1];
       if (!isDatabaseId(id)) { res.writeHead(404); return res.end("Not found"); }
       try {
-        const carriedId = await repo.carryRentForward(id, form);
+        const carriedId = await repo.carryChargeForward(id, form);
         return redirect(res, localRedirect(`/rent/charge/${carriedId}`, null, "rent-carried"));
       } catch (error) {
-        console.error("carry-rent-forward:", error.message);
+        console.error("carry-charge-forward:", error.message);
         return redirect(res, localRedirect(`/rent/charge/${id}`, null, "rent-carry-failed") + "#carry-forward");
       }
     }
@@ -525,7 +525,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/accounts" && req.method === "GET") {
-      const body = await accountsPage({ ...monthlyReportFilters(url.searchParams), chartMonth: url.searchParams.get("chartMonth") });
+      const body = await accountsPage({ ...monthlyReportFilters(url.searchParams), chartMonth: url.searchParams.get("chartMonth"),
+        investmentCategory: url.searchParams.get("investmentCategory") });
       return sendHtml(res, 200, layout({ title: "Accounts", active: "/accounts", user, body }));
     }
     if (path === "/accounts" && req.method === "POST") {
@@ -584,7 +585,8 @@ const server = http.createServer(async (req, res) => {
       const spendingType = form.spendingType ?? "pg";
       try {
         await repo.createExpense({ accountId: form.accountId, category: form.category, amount: form.amount,
-          expenseDate: form.expenseDate, note: form.note, requestId: form.requestId, spendingType });
+          expenseDate: form.expenseDate, note: form.note, requestId: form.requestId, spendingType,
+          investmentCategory: form.investmentCategory });
         const accountId = isDatabaseId(form.filterAccountId) ? form.accountId : null;
         return redirect(res, expenseReportPath({
           expenseDate: form.expenseDate, accountId, spendingType: spendingFilter(form.filterSpending) ? spendingType : null,

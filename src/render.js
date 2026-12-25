@@ -32,6 +32,9 @@ export function money(n) {
 }
 
 export function rentCarryNote(charge) {
+  if (charge.deposit_original_due_on) {
+    return `Original deposit due date ${charge.deposit_original_due_on}`;
+  }
   const monthLabel = (year, month) => reportMonth(`${year}-${String(month).padStart(2, "0")}`).label;
   const notes = [];
   if (charge.carried_from_charge_id) {
@@ -488,7 +491,7 @@ export const BASE_CSS = `
   .cash-flow-legend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px; }
   .cash-flow-income { background:#21654f; }
   .cash-flow-expense { background:#a95e3a; }
-  .cash-flow-personal { background:#67538b; }
+  .cash-flow-personal, .cash-flow-investment { background:#67538b; }
   .cash-flow-chart { display:grid; grid-template-columns:46px minmax(0, 1fr); gap:8px; margin-top:16px; }
   .cash-flow-axis { position:relative; height:var(--plot-height); color:var(--ink-soft); font-size:11px; }
   .cash-flow-axis span { position:absolute; right:0; transform:translateY(50%); white-space:nowrap; }
@@ -509,6 +512,7 @@ export const BASE_CSS = `
   @media (max-width:700px) {
     .cash-flow { padding:14px; }
     .cash-flow-filter { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)) auto; width:100%; }
+    .cash-flow-filter-investments { grid-template-columns:repeat(2, minmax(0, 1fr)); }
     .cash-flow-totals { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; }
     .cash-flow-totals > div + div { padding-left:0; border-left:0; }
     .cash-flow-totals > div:last-child { grid-column:1 / -1; padding-top:8px; border-top:1px solid var(--line); }

@@ -1,7 +1,7 @@
 // Business logic, separated from HTTP handling so it can be unit-tested directly.
 import { query, one, lit, hasValue, tx } from "./db.js";
 import { cashFlowWindowStart, checkoutWindow, ledgerDate, reportMonth } from "./period.js";
-import { spendingFilter } from "./spending.js";
+import { investmentCategory, investmentCategoryMaxLength, isInvestmentCategory, spendingFilter } from "./spending.js";
 
 // ---------- Floors & Rooms ----------
 
@@ -345,7 +345,8 @@ export async function updateTenant(id, input) {
       await db.query(`
         UPDATE rent_charges SET billed_due_on = $2, period_year = extract(year FROM $2::date),
           period_month = extract(month FROM $2::date)
-        WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM payments WHERE rent_charge_id = $1)`, [depositCharge.id, input.joiningDate]);
+        WHERE id = $1 AND deposit_original_due_on IS NULL
+          AND NOT EXISTS (SELECT 1 FROM payments WHERE rent_charge_id = $1)`, [depositCharge.id, input.joiningDate]);
     }
 
     if (String(current.room_id) !== String(input.roomId)) {
@@ -666,15 +667,16 @@ export async function reinstateCharge(id) {
     WHERE id = ${Number(id)} RETURNING *`);
 }
 
-export function canCarryRentForward(charge, today = ledgerDate()) {
+export function canCarryChargeForward(charge, today = ledgerDate()) {
   const [year, month] = today.split("-").map(Number);
-  return charge.status === "active" && charge.charge_type === "rent" && !hasValue(charge.service_date)
+  const eligibleType = charge.charge_type === "deposit" || (charge.charge_type === "rent" && !hasValue(charge.service_date));
+  return charge.status === "active" && eligibleType
     && !Number(charge.carried_forward_amount)
     && (Number(charge.period_year) * 12 + Number(charge.period_month) < year * 12 + month)
     && Number(charge.expected_amount) > Number(charge.paid_amount);
 }
 
-export async function carryRentForward(id, { amount, destinationMonth }, today = ledgerDate()) {
+export async function carryChargeForward(id, { amount, destinationMonth }, today = ledgerDate()) {
   const confirmedAmount = positiveAmount(amount);
   if (destinationMonth !== today.slice(0, 7)) {
     throw new Error("The current month has changed. Review the new destination month before moving the balance.");
@@ -683,20 +685,33 @@ export async function carryRentForward(id, { amount, destinationMonth }, today =
   return tx(async (db) => {
     // The receipt handlers use the same charge lock before reading the balance.
     const charge = await db.one(`
-      SELECT rc.*, r.id AS current_room_id, r.room_no AS current_room_no
+      SELECT rc.*, ${rentDueDateSql} AS due_date, r.id AS current_room_id, r.room_no AS current_room_no
       FROM rent_charges rc JOIN tenants t ON t.id = rc.tenant_id JOIN rooms r ON r.id = t.room_id
       WHERE rc.id = $1 FOR NO KEY UPDATE OF rc`, [id]);
-    if (!charge) throw new Error("Rent due not found.");
+    if (!charge) throw new Error("Charge not found.");
 
+    const isDeposit = charge.charge_type === "deposit";
+    if (isDeposit && charge.deposit_original_due_on && Number(charge.period_year) === year && Number(charge.period_month) === month) {
+      return charge.id;
+    }
     const carried = await db.one("SELECT id FROM rent_charges WHERE carried_from_charge_id = $1", [id]);
     if (carried && Number(charge.carried_forward_amount) === confirmedAmount) return carried.id;
 
     const paid = await activePaymentTotal(db, id);
-    if (!canCarryRentForward({ ...charge, paid_amount: paid }, today)) {
-      throw new Error("Only an unpaid balance on earlier monthly rent can be moved.");
+    if (!canCarryChargeForward({ ...charge, paid_amount: paid }, today)) {
+      throw new Error("Only an unpaid balance from an earlier monthly rent or deposit charge can be moved.");
     }
     if (Number(charge.expected_amount) - paid !== confirmedAmount) {
-      throw new Error("The outstanding rent has changed. Review the updated amount before moving it.");
+      throw new Error("The outstanding balance has changed. Review the updated amount before moving it.");
+    }
+
+    if (isDeposit) {
+      // Keep a single deposit charge so existing receipts and refund limits still apply.
+      await db.query(`
+        UPDATE rent_charges SET period_year = $2, period_month = $3, billed_due_on = $4,
+          deposit_original_due_on = COALESCE(deposit_original_due_on, $5)
+        WHERE id = $1`, [id, year, month, today, charge.due_date]);
+      return charge.id;
     }
 
     const destination = await db.one(`
@@ -881,12 +896,17 @@ export async function listAllAccounts() {
 
 // Reports use receipt and expense dates. Reversals belong to the audit ledger,
 // so voiding or correcting a record doesn't inflate monthly income or expenses.
-const monthlyAccountActivity = `
+const investmentExpenseSql = `spending_type = 'personal' AND lower(btrim(category)) = ${lit(investmentCategory.toLowerCase())}`;
+const normalizedInvestmentCategorySql = "COALESCE(lower(btrim(investment_category)), '')";
+
+function monthlyAccountActivity(investmentFilter = "") {
+  return `
   SELECT account_id, month_start, sum(income) AS income,
-    sum(pg_expenses) AS pg_expenses, sum(personal_spending) AS personal_spending
+    sum(pg_expenses) AS pg_expenses, sum(personal_spending) AS personal_spending,
+    sum(investments) AS investments
   FROM (
     SELECT account_id, date_trunc('month', pay_date::timestamp)::date AS month_start,
-      sum(amount) AS income, 0 AS pg_expenses, 0 AS personal_spending
+      sum(amount) AS income, 0 AS pg_expenses, 0 AS personal_spending, 0 AS investments
     FROM payments
     WHERE status = 'active' AND pay_date >= $1 AND pay_date < $2
       AND ($3::integer IS NULL OR account_id = $3)
@@ -895,13 +915,15 @@ const monthlyAccountActivity = `
     UNION ALL
     SELECT account_id, date_trunc('month', expense_date::timestamp)::date AS month_start,
       0 AS income, COALESCE(sum(amount) FILTER (WHERE spending_type = 'pg'), 0) AS pg_expenses,
-      COALESCE(sum(amount) FILTER (WHERE spending_type = 'personal'), 0) AS personal_spending
+      COALESCE(sum(amount) FILTER (WHERE spending_type = 'personal'), 0) AS personal_spending,
+      COALESCE(sum(amount) FILTER (WHERE ${investmentExpenseSql} ${investmentFilter}), 0) AS investments
     FROM expenses
     WHERE status = 'active' AND expense_date >= $1 AND expense_date < $2
       AND ($3::integer IS NULL OR account_id = $3)
     GROUP BY account_id, month_start
   ) activity
   GROUP BY account_id, month_start`;
+}
 
 export async function accountsIncomeSummary(period = reportMonth(), accountId = null) {
   const rows = await query(`
@@ -910,7 +932,7 @@ export async function accountsIncomeSummary(period = reportMonth(), accountId = 
       COALESCE(m.personal_spending, 0) AS personal_spending,
       COALESCE(m.pg_expenses + m.personal_spending, 0) AS expenses
     FROM accounts a
-    LEFT JOIN (${monthlyAccountActivity}) m ON m.account_id = a.id
+    LEFT JOIN (${monthlyAccountActivity()}) m ON m.account_id = a.id
     WHERE ($3::integer IS NULL OR a.id = $3)
     ORDER BY income DESC, a.id`, [period.start, period.end, accountId]);
   const total = rows.reduce((sum, row) => sum + Number(row.income), 0);
@@ -918,20 +940,25 @@ export async function accountsIncomeSummary(period = reportMonth(), accountId = 
   return { rows, total, totalExpenses };
 }
 
-export async function monthlyCashFlow(period, accountId = null) {
+export async function monthlyCashFlow(period, accountId = null, investmentFilter = null) {
+  const params = [cashFlowWindowStart(period), period.end, accountId];
+  const categoryFilter = investmentFilter == null ? "" : `AND ${normalizedInvestmentCategorySql} = $4`;
+  if (investmentFilter != null) params.push(investmentFilter);
   return query(`
     WITH totals AS (
       SELECT month_start, sum(income) AS income,
-        sum(pg_expenses) AS pg_expenses, sum(personal_spending) AS personal_spending
-      FROM (${monthlyAccountActivity}) monthly
+        sum(pg_expenses) AS pg_expenses, sum(personal_spending) AS personal_spending,
+        sum(investments) AS investments
+      FROM (${monthlyAccountActivity(categoryFilter)}) monthly
       GROUP BY month_start
     )
     SELECT to_char(months.start, 'YYYY-MM') AS month,
       COALESCE(totals.income, 0) AS income, COALESCE(totals.pg_expenses, 0) AS pg_expenses,
-      COALESCE(totals.personal_spending, 0) AS personal_spending
+      COALESCE(totals.personal_spending, 0) AS personal_spending,
+      COALESCE(totals.investments, 0) AS investments
     FROM generate_series($1::date::timestamp, $2::date::timestamp - interval '1 month', interval '1 month') months(start)
     LEFT JOIN totals ON totals.month_start = months.start::date
-    ORDER BY months.start`, [cashFlowWindowStart(period), period.end, accountId]);
+    ORDER BY months.start`, params);
 }
 
 export async function accountIncomePayments(accountId, period) {
@@ -999,6 +1026,22 @@ export async function accountTransactions(accountId, { type, period } = {}) {
 
 // ---------- Expenses ----------
 
+export async function listInvestmentCategories() {
+  return query(`
+    SELECT ${normalizedInvestmentCategorySql} AS category_key, min(btrim(investment_category)) AS label
+    FROM expenses
+    WHERE status = 'active' AND ${investmentExpenseSql} AND NULLIF(btrim(investment_category), '') IS NOT NULL
+    GROUP BY 1 ORDER BY 1`);
+}
+
+function cleanInvestmentCategory(value) {
+  const category = value?.trim() || null;
+  if (category && [...category].length > investmentCategoryMaxLength) {
+    throw new Error(`Investment categories can be up to ${investmentCategoryMaxLength} characters.`);
+  }
+  return category;
+}
+
 export async function listExpenses({ accountId, period = reportMonth(), spendingType } = {}) {
   const account = Number(accountId);
   const acctFilter = Number.isInteger(account) && account > 0 ? `AND e.account_id = ${account}` : "";
@@ -1010,20 +1053,21 @@ export async function listExpenses({ accountId, period = reportMonth(), spending
     ORDER BY e.expense_date DESC, e.id DESC`, [period.start, period.end, spendingFilter(spendingType)]);
 }
 
-export async function createExpense({ accountId, category, amount, expenseDate, floorId, note, requestId, spendingType = "pg" }) {
+export async function createExpense({ accountId, category, amount, expenseDate, floorId, note, requestId, spendingType = "pg", investmentCategory: categoryDetail }) {
   amount = positiveAmount(amount);
   validateRequestId(requestId);
   if (!spendingFilter(spendingType)) throw new Error("Choose PG or Personal spending.");
+  const investmentDetail = spendingType === "personal" && isInvestmentCategory(category) ? cleanInvestmentCategory(categoryDetail) : null;
   const result = await one(`
     WITH ins AS (
-      INSERT INTO expenses(account_id, category, amount, expense_date, floor_id, note, request_id, spending_type)
-      SELECT a.id, $2, $3, $4, $5, $6, $7, $8 FROM accounts a WHERE a.id = $1 AND a.is_active
+      INSERT INTO expenses(account_id, category, amount, expense_date, floor_id, note, request_id, spending_type, investment_category)
+      SELECT a.id, $2, $3, $4, $5, $6, $7, $8, $9 FROM accounts a WHERE a.id = $1 AND a.is_active
       ON CONFLICT (request_id) DO NOTHING
       RETURNING id, account_id, amount, category, expense_date
     )
     INSERT INTO account_transactions(account_id, txn_date, type, amount, source, source_id, note)
     SELECT account_id, expense_date, 'debit', amount, 'expense', id, category FROM ins
-    RETURNING source_id AS expense_id`, [accountId, category, amount, expenseDate, floorId || null, note, requestId || null, spendingType]);
+    RETURNING source_id AS expense_id`, [accountId, category, amount, expenseDate, floorId || null, note, requestId || null, spendingType, investmentDetail]);
   if (result) return Number(result.expense_id);
   if (requestId) {
     const existing = await one("SELECT id FROM expenses WHERE request_id = $1", [requestId]);
@@ -1032,15 +1076,21 @@ export async function createExpense({ accountId, category, amount, expenseDate, 
   throw new Error("The selected account is no longer available.");
 }
 
-export async function updateExpense(id, { category, amount, expenseDate, accountId, note, spendingType }) {
+export async function updateExpense(id, { category, amount, expenseDate, accountId, note, spendingType, investmentCategory: categoryDetail }) {
   amount = positiveAmount(amount);
   if (spendingType != null && !spendingFilter(spendingType)) throw new Error("Choose PG or Personal spending.");
+  const investmentDetail = spendingType !== "pg" && isInvestmentCategory(category) ? cleanInvestmentCategory(categoryDetail) : null;
   const updated = await one(`
     WITH old AS (
       SELECT * FROM expenses WHERE id = $1 AND status = 'active' FOR UPDATE
     ), updated AS (
       UPDATE expenses e SET category = $2, amount = $3, expense_date = $4,
-        account_id = a.id, note = $6, spending_type = COALESCE($7, old.spending_type)
+        account_id = a.id, note = $6, spending_type = COALESCE($7, old.spending_type),
+        investment_category = CASE
+          WHEN COALESCE($7, old.spending_type) = 'personal' AND lower(btrim($2::text)) = ${lit(investmentCategory.toLowerCase())}
+          THEN CASE WHEN $9 THEN $8::text ELSE old.investment_category END
+          ELSE NULL
+        END
       FROM old, accounts a
       WHERE e.id = old.id AND a.id = $5 AND (a.is_active OR a.id = old.account_id)
       RETURNING e.*
@@ -1056,7 +1106,7 @@ export async function updateExpense(id, { category, amount, expenseDate, account
       SELECT account_id, expense_date, 'debit', amount, 'expense', id, category
       FROM updated JOIN corrected USING (id)
     )
-    SELECT * FROM updated`, [id, category, amount, expenseDate, accountId, note, spendingType ?? null]);
+    SELECT * FROM updated`, [id, category, amount, expenseDate, accountId, note, spendingType ?? null, investmentDetail, categoryDetail !== undefined]);
   if (!updated) throw new Error("The expense or selected account is no longer available.");
   return updated;
 }

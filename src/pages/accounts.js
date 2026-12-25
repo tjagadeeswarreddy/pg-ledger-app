@@ -2,19 +2,26 @@ import { money, pill, escapeHtml, icon, ICON, monthFilter } from "../render.js";
 import * as repo from "../repo.js";
 import { cashFlowWindowStart, reportMonth } from "../period.js";
 import { cashFlowChart } from "./cash-flow.js";
-import { spendingFilter } from "../spending.js";
+import { chartSpendingFilter } from "../spending.js";
 
-export async function accountsPage({ month, chartMonth, accountId, spending } = {}) {
+export async function accountsPage({ month, chartMonth, accountId, spending, investmentCategory } = {}) {
   const period = reportMonth(month);
   const requestedChart = reportMonth(chartMonth);
   const chartPeriod = chartMonth === requestedChart.month && period.start >= cashFlowWindowStart(requestedChart) &&
     period.start <= requestedChart.start ? requestedChart : period;
-  const accounts = await repo.listAllAccounts();
+  const selectedSpending = chartSpendingFilter(spending);
+  const [accounts, categories] = await Promise.all([
+    repo.listAllAccounts(), selectedSpending === "investment" ? repo.listInvestmentCategories() : [],
+  ]);
   const selectedAccount = accounts.find((account) => String(account.id) === String(accountId));
   const activeFilter = selectedAccount ? String(selectedAccount.id) : null;
-  const selectedSpending = spendingFilter(spending);
+  const investmentCategories = selectedSpending === "investment" ? [
+    ...categories.map(({ category_key, label }) => ({ value: `category:${category_key}`, key: category_key, label })),
+    { value: "uncategorized", key: "", label: "Uncategorized" },
+  ] : [];
+  const selectedCategory = investmentCategories.find(({ value }) => value === investmentCategory);
   const [{ rows: incomeRows, total: incomeTotal }, cashFlow] = await Promise.all([
-    repo.accountsIncomeSummary(period, activeFilter), repo.monthlyCashFlow(chartPeriod, activeFilter),
+    repo.accountsIncomeSummary(period, activeFilter), repo.monthlyCashFlow(chartPeriod, activeFilter, selectedCategory?.key),
   ]);
   const totalPgExpenses = incomeRows.reduce((sum, row) => sum + Number(row.pg_expenses), 0);
   const totalPersonalSpending = incomeRows.reduce((sum, row) => sum + Number(row.personal_spending), 0);
@@ -89,8 +96,8 @@ export async function accountsPage({ month, chartMonth, accountId, spending } = 
         </form>
       </details>
     </div>
-    ${monthFilter("/accounts", chartPeriod, { accountId: activeFilter, spending: selectedSpending })}
-    ${cashFlowChart({ rows: cashFlow, period, accounts, accountId: activeFilter, spending: selectedSpending })}
+    ${monthFilter("/accounts", chartPeriod, { accountId: activeFilter, spending: selectedSpending, investmentCategory: selectedCategory?.value })}
+    ${cashFlowChart({ rows: cashFlow, period, accounts, accountId: activeFilter, spending: selectedSpending, investmentCategories, selectedCategory })}
     <div id="account-month-summary" class="card" style="padding:6px 20px;margin-bottom:20px;">
       <h2 style="padding-top:12px;">Income and expenses by account · ${period.label}</h2>
       <table class="responsive">

@@ -1,7 +1,7 @@
 import { money, escapeHtml, icon, ICON, monthFilter, requestIdField } from "../render.js";
 import * as repo from "../repo.js";
 import { ledgerDate, reportMonth } from "../period.js";
-import { spendingFilter, spendingLabels } from "../spending.js";
+import { investmentCategory, investmentCategoryMaxLength, isInvestmentCategory, spendingFilter, spendingLabels } from "../spending.js";
 
 function spendingSelect(selected) {
   const options = Object.entries(spendingLabels).map(([value, label]) =>
@@ -9,9 +9,28 @@ function spendingSelect(selected) {
   return `<label class="field"><span>Spending type</span><select name="spendingType">${options}</select></label>`;
 }
 
+function categoryFields(category = "", investmentDetail = "") {
+  const isInvestment = isInvestmentCategory(category);
+  return `
+    <div data-personal-category hidden>
+      <label class="field"><span>Personal category</span><select disabled>
+        <option value="">Custom category</option>
+        <option value="${escapeHtml(isInvestment ? category : investmentCategory)}"${isInvestment ? " selected" : ""}>${investmentCategory}</option>
+      </select></label>
+    </div>
+    <div data-custom-category>
+      <label class="field"><span>Category</span><input name="category" value="${escapeHtml(category)}" required
+        ${category ? "" : 'placeholder="Enter a category" style="width:180px;"'}></label>
+    </div>
+    <div data-investment-category hidden>
+      <label class="field"><span>Investment category</span><input name="investmentCategory" list="investment-categories"
+        value="${escapeHtml(investmentDetail)}" maxlength="${investmentCategoryMaxLength}" placeholder="Optional" disabled></label>
+    </div>`;
+}
+
 export async function expensesPage({ accountId, month, spending } = {}) {
   const period = reportMonth(month);
-  const accounts = await repo.listAllAccounts();
+  const [accounts, investmentCategories] = await Promise.all([repo.listAllAccounts(), repo.listInvestmentCategories()]);
   const selected = accounts.find((a) => String(a.id) === String(accountId));
   const selectedSpending = spendingFilter(spending);
   const expenses = await repo.listExpenses({ accountId: selected?.id, period, spendingType: selectedSpending });
@@ -31,7 +50,7 @@ export async function expensesPage({ accountId, month, spending } = {}) {
     return `
     <tr>
       <td data-label="Date">${e.expense_date}</td>
-      <td data-label="Category">${escapeHtml(e.category)}</td>
+      <td data-label="Category">${escapeHtml(e.category)}${e.investment_category ? `<div class="lbl">${escapeHtml(e.investment_category)}</div>` : ""}</td>
       <td data-label="Spending type">${spendingLabels[e.spending_type]}</td>
       <td class="num" data-label="Amount">${money(e.amount)}</td>
       <td data-label="Account"><a href="${href(e.account_id)}">${escapeHtml(e.account_name)}</a></td>
@@ -51,7 +70,7 @@ export async function expensesPage({ accountId, month, spending } = {}) {
             <input type="hidden" name="redirectTo" value="${redirectTo}">
             <label class="field"><span>Date</span><input type="date" name="expenseDate" value="${e.expense_date}" required></label>
             ${spendingSelect(e.spending_type)}
-            <label class="field"><span>Category</span><input name="category" value="${escapeHtml(e.category)}" required></label>
+            ${categoryFields(e.category, e.investment_category)}
             <label class="field"><span>Amount</span><input type="number" name="amount" value="${e.amount}" required></label>
             <label class="field"><span>Account</span><select name="accountId">${acctOptionsForRow}</select></label>
             <label class="field"><span>Note</span><input name="note" value="${escapeHtml(e.note || "")}"></label>
@@ -92,7 +111,7 @@ export async function expensesPage({ accountId, month, spending } = {}) {
           <input type="hidden" name="reportMonth" value="${period.month}">
           <label class="field"><span>Date</span><input type="date" name="expenseDate" value="${ledgerDate()}" required></label>
           ${spendingSelect(selectedSpending || "pg")}
-          <label class="field"><span>Category</span><input name="category" placeholder="Electricity, WiFi, salary…" required style="width:180px;"></label>
+          ${categoryFields()}
           <label class="field"><span>Amount</span><input type="number" name="amount" required style="width:120px;"></label>
           <label class="field"><span>Paid from</span><select name="accountId">${accountOptions}</select></label>
           <label class="field"><span>Note</span><input name="note" style="width:220px;"></label>
@@ -110,5 +129,36 @@ export async function expensesPage({ accountId, month, spending } = {}) {
         ${expenses.length ? `<tfoot><tr style="font-weight:700;"><td colspan="3" data-label="">Total</td><td class="num" data-label="Total">${money(total)}</td><td colspan="3" data-label=""></td></tr></tfoot>` : ""}
       </table>
     </div>
+    <datalist id="investment-categories">
+      ${investmentCategories.map(({ label }) => `<option value="${escapeHtml(label)}"></option>`).join("")}
+    </datalist>
+    <script>
+      for (const picker of document.querySelectorAll('[data-personal-category]')) {
+        const preset = picker.querySelector('select');
+        const spending = preset.form.elements.namedItem('spendingType');
+        const custom = preset.form.querySelector('[data-custom-category]');
+        const field = custom.querySelector('input');
+        const investment = preset.form.querySelector('[data-investment-category]');
+        const investmentField = investment.querySelector('input');
+
+        function updateCategory() {
+          const personal = spending.value === 'personal';
+          const usePreset = personal && preset.value !== '';
+          const needsInvestmentCategory = personal && (usePreset || field.value.trim().toLowerCase() === ${JSON.stringify(investmentCategory.toLowerCase())});
+          picker.hidden = !personal;
+          preset.disabled = !personal;
+          preset.name = usePreset ? 'category' : '';
+          custom.hidden = usePreset;
+          field.disabled = usePreset;
+          investment.hidden = !needsInvestmentCategory;
+          investmentField.disabled = !needsInvestmentCategory;
+        }
+
+        spending.addEventListener('change', updateCategory);
+        preset.addEventListener('change', updateCategory);
+        field.addEventListener('input', updateCategory);
+        updateCategory();
+      }
+    </script>
   `;
 }

@@ -137,7 +137,7 @@ export async function rentPage({ year, month, floorId, billing, search = "", due
 
     const chargeHref = `/rent/charge/${c.id}?${queryString}`;
     const historyLink = `<a class="icon-btn ghost" href="${chargeHref}" title="View full payment history">${icon(ICON.history, 14)}</a>`;
-    const carryLink = repo.canCarryRentForward(c, today)
+    const carryLink = repo.canCarryChargeForward(c, today)
       ? `<a class="btn small" href="${chargeHref}#carry-forward">Move to this month</a>` : "";
     const undoLink = paid > 0
       ? `<a class="btn small" href="${chargeHref}&amp;undo=1#undo-payment">Undo payment</a>`
@@ -428,10 +428,12 @@ export async function chargeDetailPage(id, { floorId, billing, search, due, undo
   const carryNote = rentCarryNote(c);
   const today = ledgerDate();
   const currentMonth = reportMonth(today.slice(0, 7));
-  const carrySection = repo.canCarryRentForward(c, today) ? `
+  const carrySection = repo.canCarryChargeForward(c, today) ? `
     <section class="card" id="carry-forward" aria-labelledby="carry-forward-heading" style="padding:18px 20px;">
       <h2 id="carry-forward-heading">Move to this month</h2>
-      <p style="font-size:13px;color:var(--ink-soft);">Move the unpaid ${money(outstanding)} to ${currentMonth.label}. Any payments already recorded stay in ${monthLabel}.</p>
+      <p style="font-size:13px;color:var(--ink-soft);">${isDeposit
+        ? `Move the remaining deposit of ${money(outstanding)} to ${currentMonth.label}. Payments already recorded stay on this deposit.`
+        : `Move the unpaid ${money(outstanding)} to ${currentMonth.label}. Any payments already recorded stay in ${monthLabel}.`}</p>
       <form method="post" action="/rent/charge/${c.id}/carry-forward">
         <input type="hidden" name="amount" value="${outstanding}">
         <input type="hidden" name="destinationMonth" value="${currentMonth.month}">
