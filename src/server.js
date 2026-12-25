@@ -43,6 +43,8 @@ function redirect(res, location, cookie) {
 
 const formNotices = {
   "payment-saved": { kind: "good", text: "Payment recorded. The outstanding amount has been updated." },
+  "payment-reversed": { kind: "good", text: "Payment reversed. The outstanding amount has been recalculated." },
+  "payment-reversal-unavailable": { kind: "bad", text: "No payment was reversed. The selected receipt may have changed." },
   "payment-failed": { kind: "bad", text: "Payment was not saved. Check the charge, amount and receiving account, then try again." },
   "payment-edit-failed": { kind: "bad", text: "Payment was not updated. Check the amount and receiving account, then try again." },
   "charge-saved": { kind: "good", text: "Charge added." },
@@ -386,16 +388,40 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/rent" && req.method === "GET") {
-      const body = await rentPage({ year: url.searchParams.get("year"), month: url.searchParams.get("month"), floorId: url.searchParams.get("floorId"), billing: url.searchParams.get("billing") });
+      const body = await rentPage({
+        year: url.searchParams.get("year"), month: url.searchParams.get("month"),
+        floorId: url.searchParams.get("floorId"), billing: url.searchParams.get("billing"),
+        search: url.searchParams.get("q") || "",
+      });
       return sendHtml(res, 200, layout({ title: "Rent Collection", active: "/rent", user, body, flash }));
     }
     // The "Manage this due" page — Record payment / Edit amount / Waive all live
     // here now instead of as inline forms in the Rent Collection table row.
     const chargeDetailMatch = path.match(/^\/rent\/charge\/(\d+)$/);
     if (chargeDetailMatch && req.method === "GET") {
-      const body = await chargeDetailPage(chargeDetailMatch[1], { floorId: url.searchParams.get("floorId"), billing: url.searchParams.get("billing") });
+      const body = await chargeDetailPage(chargeDetailMatch[1], {
+        floorId: url.searchParams.get("floorId"), billing: url.searchParams.get("billing"),
+        search: url.searchParams.get("q"), undo: url.searchParams.get("undo") === "1",
+      });
       if (!body) { res.writeHead(404); return res.end("Not found"); }
       return sendHtml(res, 200, layout({ title: "Manage due", active: "/rent", user, body, flash }));
+    }
+    const undoRentPaymentMatch = path.match(/^\/rent\/charge\/(\d+)\/undo$/);
+    if (undoRentPaymentMatch && req.method === "POST") {
+      const form = await parseForm(req);
+      const paymentId = Number(form.paymentId);
+      let reversed = null;
+      if (Number.isSafeInteger(paymentId) && paymentId > 0) {
+        try {
+          reversed = await repo.voidPayment(paymentId, "Payment reversed from Rent Collection", {
+            rentChargeId: undoRentPaymentMatch[1],
+          });
+        } catch (e) {
+          console.error("undo-rent-payment:", e.message);
+        }
+      }
+      return redirect(res, localRedirect("/rent", form.redirectTo,
+        reversed ? "payment-reversed" : "payment-reversal-unavailable"));
     }
     const addDueMatch = path.match(/^\/rent\/tenant\/(\d+)\/add-due$/);
     if (addDueMatch && req.method === "POST") {

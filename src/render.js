@@ -158,7 +158,10 @@ export function monthFilter(path, period, filters = {}) {
     </form>`;
 }
 
-export function compactFilterBar({ path, fields, context = {}, search, leading = "" }) {
+export function compactFilterBar({
+  path, fields, context = {}, search, leading = "",
+  searchLabel = "Search tenants", searchPlaceholder = "Name, phone, or room",
+}) {
   const applied = Object.fromEntries(fields.map(({ name, value }) => [name, value]));
   const count = fields.filter(({ value, defaultValue = "" }) => value !== defaultValue).length;
   const entries = (values) => Object.entries(values).filter(([, value]) => value != null && value !== "");
@@ -180,8 +183,8 @@ export function compactFilterBar({ path, fields, context = {}, search, leading =
   const searchField = search == null ? "" : `
     <div class="compact-filter-search">
       <label class="field">
-        <span>Search tenants</span>
-        <input type="search" name="q" value="${searchValue}" placeholder="Name, phone, or room"${search ? ' class="has-clear"' : ""}>
+        <span>${escapeHtml(searchLabel)}</span>
+        <input type="search" name="q" value="${searchValue}" placeholder="${escapeHtml(searchPlaceholder)}"${search ? ' class="has-clear"' : ""}>
       </label>
       ${search ? `<a class="compact-filter-clear-search" href="${href({ ...context, ...applied })}" aria-label="Clear search" title="Clear search">×</a>` : ""}
     </div>`;
@@ -195,9 +198,10 @@ export function compactFilterBar({ path, fields, context = {}, search, leading =
         <button type="submit" class="btn">Show results</button>
         ${count ? `<a class="linkbtn" href="${resetHref}" aria-label="Reset filters" data-filter-reset>Reset</a>` : ""}
       </form>
-      <div class="compact-filter-mobile">
-        ${search == null ? leading : `
-          <form class="compact-filter-mobile-search" method="get" action="${path}" aria-label="Search tenants">
+      <div class="compact-filter-mobile${leading && search != null ? " compact-filter-mobile-with-month" : ""}">
+        ${leading}
+        ${search == null ? "" : `
+          <form class="compact-filter-mobile-search" method="get" action="${path}" aria-label="${escapeHtml(searchLabel)}">
             ${hidden({ ...context, ...applied })}
             ${searchField}
             <button type="submit" class="btn compact-filter-submit" aria-label="Search" title="Search">
@@ -508,6 +512,15 @@ export const BASE_CSS = `
   .compact-filter-sheet-fields { display:grid; gap:12px; }
   .compact-filter-sheet select, .compact-filter-sheet-actions .btn { min-height:44px; }
   .compact-filter-sheet-actions { margin-top:18px; }
+  .payment-reversal { padding:16px 20px; margin-bottom:18px; max-width:560px; }
+  .payment-reversal p { margin:0 0 12px; font-size:13px; color:var(--ink-soft); }
+  .payment-reversal fieldset { margin:0; padding:0; border:0; min-width:0; }
+  .payment-reversal legend { margin-bottom:7px; font-size:13px; font-weight:600; }
+  .payment-reversal-option { display:flex; gap:10px; align-items:center; padding:8px 10px; margin-bottom:6px;
+    font-size:13px; border:1px solid var(--line); border-radius:7px; cursor:pointer; }
+  .payment-reversal-option:has(input:checked) { border-color:var(--accent); background:var(--accent-tint); }
+  .payment-reversal-option small { display:block; color:var(--ink-soft); }
+  .payment-reversal-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
   .compact-room-filter { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0 0 10px; font-size:12.5px; color:var(--ink-soft); }
   .phone-edit-form { display:flex; align-items:flex-end; flex-wrap:wrap; gap:8px; margin-top:8px; }
   .property-capacity { display:flex; flex-wrap:wrap; gap:8px 18px; padding:12px 16px; margin-bottom:14px; }
@@ -531,6 +544,9 @@ export const BASE_CSS = `
     .compact-filter-mobile-search input { min-height:40px; }
     .compact-filter-submit { width:36px; min-height:40px; padding:0; flex:none; }
     .compact-filter-open { min-height:40px; padding-inline:10px; flex:none; }
+    .compact-filter-mobile-with-month { display:grid; grid-template-columns:minmax(0, 1fr) auto; }
+    .compact-filter-mobile-with-month .compact-filter-open { grid-row:1; grid-column:2; }
+    .compact-filter-mobile-with-month .compact-filter-mobile-search { grid-column:1 / -1; }
   }
 
   /* ---- Mobile bottom tab bar (hidden on desktop; see the media query below) ---- */
@@ -693,16 +709,10 @@ export const BASE_CSS = `
     .hide-mobile { display:none !important; }
     .show-mobile { display:block !important; }
 
-    /* ---- Compact rent-collection list for mobile, same idea as
-       .tenant-cards above: the regular responsive table turns each tenant's
-       due into a 6-line stacked card (tenant, room, expected, paid,
-       outstanding, status, actions), which only fits one card at a time on
-       a phone. .rent-cards replaces that with a dense 4-line card — name +
-       status, then room + WhatsApp (icon after the name's own info here,
-       unlike the desktop table where it sits before the name), then the
-       expected/paid/outstanding figures on one compact line, then the
-       Pay/Waive/History actions — so several tenants fit on screen at
-       once, with every figure the desktop table shows still present. ---- */
+  }
+
+  /* Switch to compact rent cards before the amounts and row actions outgrow the table. */
+  @media (max-width: 1080px) {
     .rent-table-wrap { display:none; }
     .rent-cards { display:flex; flex-direction:column; gap:8px; }
     .rcard { border:1px solid var(--line); border-left-width:3px; border-radius:8px; padding:10px 11px 10px 9px;
@@ -724,7 +734,7 @@ export const BASE_CSS = `
     .rcard-figs b { color:var(--ink); font-weight:600; }
     .rcard-actions { display:flex; align-items:center; justify-content:flex-end; }
     .rcard-actions td { display:block !important; padding:0 !important; border:none !important; }
-    .rcard-actions .row-actions { justify-content:flex-end; padding-top:4px; border-top:1px solid var(--surface-2); }
+    .rcard-actions .row-actions { flex-wrap:wrap; justify-content:flex-end; padding-top:4px; border-top:1px solid var(--surface-2); }
     .rcard-total { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; font-size:12px; font-weight:700;
       padding:10px 11px 4px; color:var(--ink-soft); }
     .rcard-total b { color:var(--ink); }

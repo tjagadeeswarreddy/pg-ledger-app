@@ -307,10 +307,15 @@ export async function ensureChargesForMonth(year, month) {
   return created.length;
 }
 
+function rentRoomFilter(search) {
+  const term = search?.trim();
+  return term ? `AND strpos(lower(r.room_no), lower(${lit(term)})) > 0` : "";
+}
+
 // Tenants who don't yet have a rent_charges row for this (year, month) — either
 // because their due date hasn't arrived yet this month, or the owner is looking at
 // a future month. Powers the "Not due yet" section and the manual "Add due now" action.
-export async function listTenantsMissingCharge({ year, month, floorId }) {
+export async function listTenantsMissingCharge({ year, month, floorId, search }) {
   const floorFilter = floorId ? `AND f.id = ${Number(floorId)}` : "";
   const period = reportMonth(`${year}-${String(month).padStart(2, "0")}`);
   return query(`
@@ -319,7 +324,7 @@ export async function listTenantsMissingCharge({ year, month, floorId }) {
     JOIN rooms r ON r.id = t.room_id
     JOIN floors f ON f.id = r.floor_id
     WHERE t.status = 'active' AND COALESCE(t.billing_type, 'monthly') = 'monthly'
-      AND t.joining_date < ${lit(period.end)} ${floorFilter}
+      AND t.joining_date < ${lit(period.end)} ${floorFilter} ${rentRoomFilter(search)}
       AND NOT EXISTS (
         SELECT 1 FROM rent_charges rc
         WHERE rc.tenant_id = t.id AND rc.service_date IS NULL
@@ -362,7 +367,7 @@ export async function addManualDue(tenantId, year, month, { serviceDate, amount 
   return charge;
 }
 
-export async function listChargesForMonth({ year, month, floorId, billing }) {
+export async function listChargesForMonth({ year, month, floorId, billing, search }) {
   const floorFilter = floorId ? `AND f.id = ${Number(floorId)}` : "";
   const billingFilter = billing === "monthly" ? "AND rc.service_date IS NULL" : billing === "daily" ? "AND rc.service_date IS NOT NULL" : "";
   return query(`
@@ -372,7 +377,8 @@ export async function listChargesForMonth({ year, month, floorId, billing }) {
     JOIN tenants t ON t.id = rc.tenant_id
     JOIN rooms r ON r.id = t.room_id
     JOIN floors f ON f.id = r.floor_id
-    WHERE rc.period_year = ${Number(year)} AND rc.period_month = ${Number(month)} ${floorFilter} ${billingFilter}
+    WHERE rc.period_year = ${Number(year)} AND rc.period_month = ${Number(month)}
+      ${floorFilter} ${billingFilter} ${rentRoomFilter(search)}
     ORDER BY f.sort_order, r.room_no, t.bed_no, rc.service_date, rc.id`);
 }
 
@@ -381,7 +387,7 @@ export async function listChargesForMonth({ year, month, floorId, billing }) {
 // Collection list. A tenant's month can be split across more than one account
 // (part cash, part UPI, etc.), so this groups by (charge, account) rather than
 // just returning a single total.
-export async function paymentBreakdownForMonth({ year, month, floorId }) {
+export async function paymentBreakdownForMonth({ year, month, floorId, search }) {
   const floorFilter = floorId ? `AND f.id = ${Number(floorId)}` : "";
   return query(`
     SELECT p.rent_charge_id, a.name AS account_name, sum(p.amount) AS amount, count(*) AS payment_count
@@ -391,7 +397,8 @@ export async function paymentBreakdownForMonth({ year, month, floorId }) {
     JOIN tenants t ON t.id = rc.tenant_id
     JOIN rooms r ON r.id = t.room_id
     JOIN floors f ON f.id = r.floor_id
-    WHERE rc.period_year = ${Number(year)} AND rc.period_month = ${Number(month)} AND p.status = 'active' ${floorFilter}
+    WHERE rc.period_year = ${Number(year)} AND rc.period_month = ${Number(month)} AND p.status = 'active'
+      ${floorFilter} ${rentRoomFilter(search)}
     GROUP BY p.rent_charge_id, a.name
     ORDER BY p.rent_charge_id, a.name`);
 }
@@ -523,11 +530,12 @@ export async function recordPayment({ rentChargeId, accountId, amount, mode, pay
   throw new Error("The rent charge or receiving account is no longer active.");
 }
 
-export async function voidPayment(id, reason) {
+export async function voidPayment(id, reason, { rentChargeId } = {}) {
+  const chargeFilter = rentChargeId == null ? "" : `AND rent_charge_id = ${Number(rentChargeId)}`;
   return one(`
     WITH voided AS (
       UPDATE payments SET status = 'voided', voided_reason = ${lit(reason)}, voided_at = now()
-      WHERE id = ${Number(id)} AND status = 'active' RETURNING *
+      WHERE id = ${Number(id)} AND status = 'active' ${chargeFilter} RETURNING *
     ), reversal AS (
       INSERT INTO account_transactions(account_id, txn_date, type, amount, source, source_id, note)
       SELECT account_id, pay_date, 'debit', amount, 'payment_void', id, ${lit(reason || "Payment voided")}

@@ -384,6 +384,26 @@ async function login(page) {
   check("Rent Collection page loads with charges", rentHtml.includes("Rent Collection") && rentHtml.includes("Overdue"));
 
   const mainTable = page.locator(".card table").first();
+  const searchableRentRow = mainTable.locator("tbody tr").filter({
+    has: page.getByRole("link", { name: "Undo payment", exact: true }),
+  }).first();
+  const searchableRoom = (await searchableRentRow.locator('td[data-label="Room"]').innerText()).trim();
+  const rentFilterForm = page.getByRole("form", { name: "Filter results" });
+  await rentFilterForm.getByRole("searchbox", { name: "Room number" }).fill(searchableRoom.toLowerCase());
+  await rentFilterForm.getByRole("button", { name: "Show results" }).click();
+  await page.waitForLoadState("networkidle");
+  const matchedRentRooms = await mainTable.locator('tbody td[data-label="Room"]').allInnerTexts();
+  check("Rent Collection filters by room number without case sensitivity",
+    matchedRentRooms.length > 0 && matchedRentRooms.every((room) => room.toLowerCase().includes(searchableRoom.toLowerCase())));
+  await searchableRentRow.getByRole("link", { name: "Undo payment" }).click();
+  const undoPayment = page.getByRole("region", { name: "Undo payment" });
+  check("Undo shows the receipt and asks for confirmation",
+    await undoPayment.getByRole("radio").count() > 0 && await undoPayment.getByRole("button", { name: "Confirm reversal" }).isVisible());
+  await undoPayment.getByRole("link", { name: "Cancel" }).click();
+  check("Cancelling Undo returns to the room search", new URL(page.url()).searchParams.get("q") === searchableRoom.toLowerCase());
+  await rentFilterForm.getByRole("link", { name: "Clear search" }).click();
+  await page.waitForLoadState("networkidle");
+
   const overdueRows = mainTable.locator("tbody tr", { hasText: "Overdue" });
   const overdueCount = await overdueRows.count();
   check("At least 2 overdue charges exist in the main table to test with", overdueCount >= 2, `overdue=${overdueCount}`);
@@ -941,41 +961,39 @@ async function login(page) {
   const rentSheet = mpage.getByRole("dialog", { name: "Filters" });
   const rentMonthLink = mpage.getByRole("link", { name: "Next month" });
   const oldNextMonth = await rentMonthLink.getAttribute("href");
+  await mpage.getByRole("searchbox", { name: "Room number" }).fill("g02");
   await mpage.getByRole("button", { name: "Filters", exact: true }).click();
   await rentSheet.getByLabel("Floor", { exact: true }).selectOption(groundFloorId);
   await rentSheet.getByLabel("Charge type").selectOption("daily");
   await rentSheet.getByRole("button", { name: "Show results" }).click();
   await mpage.waitForLoadState("networkidle");
   const filteredNextMonth = new URL(await rentMonthLink.getAttribute("href"), BASE);
-  check("Mobile: rent month navigation retains both selected filters",
+  check("Mobile: rent month navigation retains both selected filters and the room search",
     await mpage.getByRole("button", { name: "Filters (2)", exact: true }).isVisible() &&
     filteredNextMonth.searchParams.get("billing") === "daily" &&
-    filteredNextMonth.searchParams.get("floorId") === groundFloorId);
+    filteredNextMonth.searchParams.get("floorId") === groundFloorId &&
+    filteredNextMonth.searchParams.get("q") === "g02");
   await mpage.getByRole("button", { name: "Filters (2)", exact: true }).click();
   await rentSheet.getByRole("link", { name: "Reset", exact: true }).click();
   await mpage.waitForLoadState("networkidle");
+  check("Mobile: resetting filters preserves room search", new URL(mpage.url()).searchParams.get("q") === "g02");
+  await mpage.getByRole("link", { name: "Clear search" }).click();
+  await mpage.waitForLoadState("networkidle");
   check("Mobile: reset keeps the visible rent month", await rentMonthLink.getAttribute("href") === oldNextMonth);
 
-  // Mobile card-identity treatment: the tenant name renders as a bold header at
-  // the top of the card, and the now-redundant separate Room column is hidden.
-  const mRentFirstRow = mpage.locator(".card table").first().locator("tbody tr").first();
-  check("Mobile: rent collection card shows the tenant name as a bold header with Room hidden separately", await mRentFirstRow.locator(".card-id").isVisible() && !(await mRentFirstRow.locator("td.hide-mobile").isVisible()));
+  const mobileRentCards = mpage.locator(".rent-cards .rcard");
+  check("Mobile: the rent card shows the tenant name, room and amounts",
+    await mobileRentCards.first().locator(".rcard-name").isVisible() &&
+    await mobileRentCards.first().locator(".rcard-sub").isVisible() &&
+    await mobileRentCards.first().locator(".rcard-figs").isVisible());
 
-  const mOverdueRow = mpage.locator(".card table").first().locator("tbody tr", { hasText: "Overdue" }).first();
-  check("Mobile: an overdue row shows Pay/Waive icons and an Edit pencil", await mOverdueRow.locator('label[title="Record a payment"]').isVisible() && await mOverdueRow.locator('label[title="Edit amount"]').isVisible());
-
-  const mExpectedInlineEdit = mOverdueRow.locator('.inline-edit', { has: mpage.locator('label[title="Edit amount"]') });
-  await mExpectedInlineEdit.locator('label[title="Edit amount"]').click();
-  await shot(mpage, "24-mobile-edit-inline.png");
-  check("Mobile: inline edit input appears in place on tap", await mExpectedInlineEdit.locator('.ie-form input[name="amount"]').isVisible());
-
-  await mOverdueRow.locator('label[title="Cancel"]').first().click();
+  const mOverdueRow = mobileRentCards.filter({ hasText: "Overdue" }).first();
+  check("Mobile: an overdue rent card shows payment and waiver actions",
+    await mOverdueRow.locator('label[title="Record a payment"]').isVisible() &&
+    await mOverdueRow.locator('label[title="Waive this due"]').isVisible());
   await mOverdueRow.locator('label[title="Record a payment"]').click();
   await shot(mpage, "25-mobile-pay-popover.png");
   check("Mobile: Pay popover opens without breaking the layout", await mOverdueRow.locator('.ie-form.popover select[name="mode"]').isVisible());
-  // Scoped to .ie-form.popover specifically — the Expected cell's Edit-amount
-  // inline-edit also has a (currently hidden) "Cancel" label with the same
-  // title, and an unscoped locator would resolve to that invisible one instead.
   await mOverdueRow.locator('.ie-form.popover label[title="Cancel"]').first().click();
 
   // Floors & Rooms — the "+ Add room" / "+ Add floor" details-popovers reflow

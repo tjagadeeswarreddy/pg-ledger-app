@@ -3,7 +3,7 @@ import * as repo from "../repo.js";
 import { hasValue } from "../db.js";
 import { ledgerDate } from "../period.js";
 
-export async function rentPage({ year, month, floorId, accountId, billing }) {
+export async function rentPage({ year, month, floorId, billing, search = "" }) {
   const [currentYear, currentMonth] = ledgerDate().split("-").map(Number);
   year = Number(year);
   month = Number(month);
@@ -11,6 +11,7 @@ export async function rentPage({ year, month, floorId, accountId, billing }) {
   if (!Number.isInteger(month) || month < 1 || month > 12) month = currentMonth;
   floorId = /^\d+$/.test(String(floorId)) ? String(floorId) : "";
   billing = billing === "monthly" || billing === "daily" ? billing : "";
+  search = search.trim();
 
   // The idempotent generator: safe to call every time this page loads.
   // A tenant who already has a row for this month (active OR waived) is skipped —
@@ -20,9 +21,9 @@ export async function rentPage({ year, month, floorId, accountId, billing }) {
 
   const floors = await repo.listFloors();
   const accounts = await repo.listAccountsWithBalance();
-  const charges = await repo.listChargesForMonth({ year, month, floorId, billing });
-  const notDueYet = billing === "daily" ? [] : await repo.listTenantsMissingCharge({ year, month, floorId });
-  const breakdownRows = await repo.paymentBreakdownForMonth({ year, month, floorId, accountId });
+  const charges = await repo.listChargesForMonth({ year, month, floorId, billing, search });
+  const notDueYet = billing === "daily" ? [] : await repo.listTenantsMissingCharge({ year, month, floorId, search });
+  const breakdownRows = await repo.paymentBreakdownForMonth({ year, month, floorId, search });
 
   const breakdownByCharge = {};
   for (const b of breakdownRows) { (breakdownByCharge[b.rent_charge_id] ||= []).push(b); }
@@ -56,10 +57,18 @@ export async function rentPage({ year, month, floorId, accountId, billing }) {
   const monthLabel = new Date(year, month - 1, 1).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
   const prev = month === 1 ? { y: year - 1, m: 12 } : { y: year, m: month - 1 };
   const next = month === 12 ? { y: year + 1, m: 1 } : { y: year, m: month + 1 };
-  const floorQS = floorId ? `&floorId=${floorId}` : "";
-  const accountQS = accountId ? `&accountId=${accountId}` : "";
-  const billingQS = billing ? `&billing=${billing}` : "";
-  const allQS = floorQS + accountQS + billingQS;
+  const filters = new URLSearchParams({ year, month });
+  if (floorId) filters.set("floorId", floorId);
+  if (billing) filters.set("billing", billing);
+  if (search) filters.set("q", search);
+  const queryString = escapeHtml(filters.toString());
+  const collectionHref = (period) => {
+    const params = new URLSearchParams(filters);
+    params.set("year", period.y);
+    params.set("month", period.m);
+    return `/rent?${escapeHtml(params.toString())}`;
+  };
+  const rowRedirect = `/rent?${queryString}`;
   const accountOptions = accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("");
   const modeOptions = `<option value="upi">UPI</option><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="cheque">Cheque</option>`;
 
@@ -119,8 +128,11 @@ export async function rentPage({ year, month, floorId, accountId, billing }) {
       ? `<div style="font-size:11px;color:var(--ink-faint);margin-top:2px;" title="${escapeHtml(c.adjusted_reason || "")}">was ${money(c.original_amount)}</div>`
       : "";
 
-    const historyLink = `<a class="icon-btn ghost" href="/rent/charge/${c.id}?year=${year}&month=${month}${floorQS}${billingQS}" title="View full payment history">${icon(ICON.history, 14)}</a>`;
-    const rowRedirect = `/rent?year=${year}&month=${month}${allQS}`;
+    const chargeHref = `/rent/charge/${c.id}?${queryString}`;
+    const historyLink = `<a class="icon-btn ghost" href="${chargeHref}" title="View full payment history">${icon(ICON.history, 14)}</a>`;
+    const undoLink = paid > 0
+      ? `<a class="btn small" href="${chargeHref}&amp;undo=1#undo-payment">Undo payment</a>`
+      : "";
 
     // Expected cell: plain text for a waived charge (nothing to edit), otherwise
     // an inline pencil -> input -> checkmark/cancel edit-in-place.
@@ -175,7 +187,7 @@ export async function rentPage({ year, month, floorId, accountId, billing }) {
             <input type="hidden" name="redirectTo" value="${rowRedirect}">
             <button type="submit" class="icon-btn" title="Reinstate this due">${icon(ICON.undo, 14)}</button>
           </form>
-          ${historyLink}
+          ${undoLink}${historyLink}
         </div>
       </td>`;
       }
@@ -211,7 +223,7 @@ export async function rentPage({ year, month, floorId, accountId, billing }) {
               </div>
             </form>
           </div>
-          ${historyLink}
+          ${undoLink}${historyLink}
         </div>
       </td>`;
     }
@@ -270,14 +282,17 @@ export async function rentPage({ year, month, floorId, accountId, billing }) {
 
   const monthNavigation = `
     <nav class="compact-filter-month" aria-label="Rent month">
-      <a class="btn" href="/rent?year=${prev.y}&amp;month=${prev.m}${escapeHtml(allQS)}" aria-label="Previous month" title="Previous month">‹</a>
+      <a class="btn" href="${collectionHref(prev)}" aria-label="Previous month" title="Previous month">‹</a>
       <span>${monthLabel}</span>
-      <a class="btn" href="/rent?year=${next.y}&amp;month=${next.m}${escapeHtml(allQS)}" aria-label="Next month" title="Next month">›</a>
+      <a class="btn" href="${collectionHref(next)}" aria-label="Next month" title="Next month">›</a>
     </nav>`;
   const filterBar = compactFilterBar({
     path: "/rent",
     leading: monthNavigation,
-    context: { year, month, accountId },
+    context: { year, month },
+    search,
+    searchLabel: "Room number",
+    searchPlaceholder: "Room number",
     fields: [
       { name: "floorId", label: "Floor", value: floorId, options: [["", "All floors"], ...floors.map((f) => [f.id, f.name])] },
       { name: "billing", label: "Charge type", value: billing, options: [["", "All charges"], ["monthly", "Monthly"], ["daily", "Daily"]] },
@@ -304,7 +319,7 @@ export async function rentPage({ year, month, floorId, accountId, billing }) {
       <td data-label="">
         <form method="post" action="/rent/tenant/${t.tenant_id}/add-due" style="display:inline;">
           <input type="hidden" name="year" value="${year}"><input type="hidden" name="month" value="${month}">
-          <input type="hidden" name="redirectTo" value="/rent?year=${year}&amp;month=${month}${allQS}">
+          <input type="hidden" name="redirectTo" value="${rowRedirect}">
           <button class="btn small" type="submit">Add due now</button>
         </form>
       </td>
@@ -352,7 +367,7 @@ export async function rentPage({ year, month, floorId, accountId, billing }) {
 // The focused "Manage this due" page — everything about one tenant's one month
 // of rent in one place, with room for each action to be a full, clearly labeled
 // form instead of three inline mini-forms fighting for space in a table cell.
-export async function chargeDetailPage(id, { floorId, billing } = {}) {
+export async function chargeDetailPage(id, { floorId, billing, search, undo } = {}) {
   const c = await repo.getChargeDetail(id);
   if (!c) return null;
 
@@ -376,8 +391,12 @@ export async function chargeDetailPage(id, { floorId, billing } = {}) {
   const filters = new URLSearchParams();
   if (floorId && /^\d+$/.test(floorId)) filters.set("floorId", floorId);
   if (billing === "daily" || billing === "monthly") filters.set("billing", billing);
-  const backHref = `/rent?year=${c.period_year}&month=${c.period_month}${filters.size ? `&${filters}` : ""}`;
-  const redirectTo = `/rent/charge/${c.id}${filters.size ? `?${filters}` : ""}`;
+  if (search?.trim()) filters.set("q", search.trim());
+  const detailFilters = filters.toString();
+  const redirectTo = `/rent/charge/${c.id}${detailFilters ? `?${escapeHtml(detailFilters)}` : ""}`;
+  filters.set("year", c.period_year);
+  filters.set("month", c.period_month);
+  const backHref = `/rent?${escapeHtml(filters.toString())}`;
   const accountOptions = accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("");
 
   const adjustedNote = hasValue(c.original_amount) && Number(c.original_amount) !== exp
@@ -397,6 +416,31 @@ export async function chargeDetailPage(id, { floorId, billing } = {}) {
         </div>
       </td>
     </tr>`).join("");
+
+  const reversiblePayments = payments.filter((payment) => payment.status === "active");
+  const undoSection = undo ? `
+    <section class="card payment-reversal" id="undo-payment" aria-labelledby="undo-payment-heading">
+      <h2 id="undo-payment-heading">Undo payment</h2>
+      ${reversiblePayments.length ? `
+        <p>Reversing a receipt updates the receiving account and recalculates the outstanding rent. The receipt stays in the payment history.</p>
+        <form method="post" action="/rent/charge/${c.id}/undo">
+          <input type="hidden" name="redirectTo" value="${backHref}">
+          <fieldset>
+            <legend>Select the receipt to reverse</legend>
+            ${reversiblePayments.map((payment) => `
+              <label class="payment-reversal-option">
+                <input type="radio" name="paymentId" value="${payment.id}" ${reversiblePayments.length === 1 ? "checked" : ""} required>
+                <span><strong class="mono">${money(payment.amount)}</strong> · ${escapeHtml(payment.account_name)}
+                  <small>${payment.pay_date} · ${escapeHtml(payment.mode)}</small>
+                </span>
+              </label>`).join("")}
+          </fieldset>
+          <div class="payment-reversal-actions">
+            <a class="btn" href="${backHref}">Cancel</a>
+            <button class="btn danger" type="submit">Confirm reversal</button>
+          </div>
+        </form>` : `<p>There are no active payments to reverse for this charge.</p>`}
+    </section>` : "";
 
   const actionSections = c.status === "waived"
     ? `
@@ -460,6 +504,7 @@ export async function chargeDetailPage(id, { floorId, billing } = {}) {
       <a class="btn" href="${backHref}">&larr; Back to Rent Collection</a>
     </div>
 
+    ${undoSection}
     <div class="card" style="padding:18px 20px;margin-bottom:18px;">
       <div style="display:flex;flex-wrap:wrap;gap:26px;align-items:flex-start;">
         <div><div class="lbl">Expected</div><div class="mono" style="font-size:19px;font-weight:600;margin-top:4px;">${money(exp)}</div></div>
