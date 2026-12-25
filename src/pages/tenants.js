@@ -194,7 +194,7 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
     </div>` : "";
   const checkoutFilter = checkout ? `
     <div class="worklist-context">
-      <span><strong>Upcoming checkouts</strong> · Next ${checkoutWindowDays} days</span>
+      <span><strong>Upcoming checkouts</strong> · Next ${checkoutWindowDays} days this month</span>
       <a href="${tenantHref({ checkout: null, sort: sort === "checkout" ? null : sort })}">Clear checkout filter</a>
     </div>` : "";
   const noTenants = search ? `No tenants match “${escapeHtml(search)}” in this view.`

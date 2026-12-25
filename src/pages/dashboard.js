@@ -7,11 +7,11 @@ export async function dashboardPage() {
   const period = reportMonth(today.slice(0, 7));
   const [year, month] = period.month.split("-").map(Number);
 
-  await repo.ensureChargesForMonth(year, month, { catchUp: true });
+  await repo.ensureChargesForMonth(year, month, { today });
 
   const [emptyRooms, floors, payments, upcoming, onNotice, rentActions] = await Promise.all([
-    repo.getEmptyRooms(), repo.floorPerformance(year, month), repo.recentPayments(6),
-    repo.upcomingDues(3), repo.tenantsOnNotice(), repo.rentActionCounts(today),
+    repo.getEmptyRooms(), repo.floorPerformance(year, month), repo.recentPayments(period, 6),
+    repo.upcomingDues(3), repo.tenantsOnNotice(period), repo.rentActionCounts(today),
   ]);
   const kpis = await repo.dashboardKpis(year, month, floors);
 
@@ -67,10 +67,10 @@ export async function dashboardPage() {
   const noticeRows = onNotice.length ? onNotice.map((t) => `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px;">
       <div><a href="/tenants/${t.id}" style="color:inherit;">${escapeHtml(t.full_name)}</a> <span class="lbl">· ${escapeHtml(t.room_no)}</span></div>
-      <div style="text-align:right;flex-shrink:0;font-size:12px;color:${t.vacating_this_month ? "var(--warn)" : "var(--ink-soft)"};">${t.expected_vacate_date ? `leaving ${t.expected_vacate_date}` : "no date given"}</div>
-    </div>`).join("") : `<div style="color:var(--ink-faint);font-size:13px;padding:6px 0;">No one on notice right now.</div>`;
+      <div style="text-align:right;flex-shrink:0;font-size:12px;color:${t.expected_vacate_date ? "var(--warn)" : "var(--ink-soft)"};">${t.expected_vacate_date ? `leaving ${t.expected_vacate_date}` : "no date given"}</div>
+    </div>`).join("") : `<div style="color:var(--ink-faint);font-size:13px;padding:6px 0;">No notices for this month.</div>`;
 
-  const vacatingThisMonthCount = onNotice.filter((t) => t.vacating_this_month).length;
+  const vacatingThisMonthCount = onNotice.filter((t) => t.expected_vacate_date).length;
 
   const paymentRows = payments.length ? payments.map((p) => `
     <div style="display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line);">
@@ -87,10 +87,11 @@ export async function dashboardPage() {
   const todayLabel = new Date(`${today}T00:00:00Z`).toLocaleDateString("en-IN", {
     weekday: "short", day: "numeric", month: "short", timeZone: "UTC",
   });
+  const rentMonthHref = `/rent?year=${year}&amp;month=${month}`;
   const todayLinks = [
-    { label: "Overdue rent", count: rentActions.overdue, href: "/rent?due=overdue&billing=rent", tone: "bad", detail: "Unpaid rent past due" },
-    { label: "Due today", count: rentActions.today, href: "/rent?due=today", tone: "warn", detail: "Unpaid charges due today" },
-    { label: "Upcoming checkouts", count: checkoutCount, href: "/tenants?checkout=upcoming", tone: "neutral", detail: `Next ${checkoutWindowDays} days` },
+    { label: "Overdue rent", count: rentActions.overdue, href: `${rentMonthHref}&amp;due=overdue&amp;billing=rent`, tone: "bad", detail: "Past due this month" },
+    { label: "Due today", count: rentActions.today, href: `${rentMonthHref}&amp;due=today`, tone: "warn", detail: "This month’s charges due today" },
+    { label: "Upcoming checkouts", count: checkoutCount, href: "/tenants?checkout=upcoming", tone: "neutral", detail: `Next ${checkoutWindowDays} days this month` },
     { label: "Vacant beds", count: vacantBedCount, href: "/floors?availability=available", tone: "good", detail: "Across active rooms" },
   ];
 
@@ -126,7 +127,7 @@ export async function dashboardPage() {
         <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;">of ${money(kpis.expected)} · ${pct}%</div>
       </div>
       <div class="card" style="padding:16px 18px;">
-        <div class="lbl">Outstanding on billed rent</div>
+        <div class="lbl">Outstanding on this month’s rent</div>
         <div class="mono" style="font-weight:600;margin-top:8px;color:var(--bad);">${money(kpis.outstanding)}</div>
         <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;">${kpis.overdueCount} tenants overdue</div>
       </div>
@@ -150,7 +151,7 @@ export async function dashboardPage() {
           ${upcomingRows}
         </div>
         <div>
-          <div class="lbl" style="margin-bottom:6px;">On notice (${onNotice.length})${vacatingThisMonthCount ? ` <span style="color:var(--warn);text-transform:none;">— ${vacatingThisMonthCount} vacating this month</span>` : ""}</div>
+          <div class="lbl" style="margin-bottom:6px;">On notice this month (${onNotice.length})${vacatingThisMonthCount ? ` <span style="color:var(--warn);text-transform:none;">· ${vacatingThisMonthCount} scheduled to leave</span>` : ""}</div>
           ${noticeRows}
         </div>
       </div>
@@ -165,7 +166,7 @@ export async function dashboardPage() {
         </table>
       </div>
       <div class="card" style="flex:1;padding:18px 20px;">
-        <h2>Recent payments</h2>
+        <h2>Recent payments this month</h2>
         ${paymentRows}
       </div>
     </div>
