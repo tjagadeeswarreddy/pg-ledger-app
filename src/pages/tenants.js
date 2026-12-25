@@ -190,7 +190,7 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
       <input type="hidden" name="status" value="${status}">
       ${floorId ? `<input type="hidden" name="floorId" value="${floorId}">` : ""}
       ${roomId ? `<input type="hidden" name="roomId" value="${roomId}">` : ""}
-      <input type="search" name="q" value="${escapeHtml(search)}" placeholder="Search by name or phone…"
+      <input type="search" name="q" value="${escapeHtml(search)}" placeholder="Search by name, phone, or room number…"
         style="flex:1;min-width:180px;max-width:320px;padding:8px 10px;border:1px solid var(--line);border-radius:7px;font-family:inherit;font-size:13.5px;color:var(--ink);background:var(--surface);">
       <button type="submit" class="btn small">Search</button>
       ${search ? `<a class="btn small" href="/tenants?status=${status}${floorId ? `&floorId=${floorId}` : ""}${roomQS}">✕ Clear search</a>` : ""}

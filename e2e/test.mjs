@@ -243,6 +243,17 @@ async function login(page) {
   const searchedRowCount = await page.locator("table.responsive tbody tr").count();
   check("Search results are a subset of the unfiltered list", searchedRowCount > 0 && searchedRowCount <= unfilteredRowCount);
 
+  await page.locator(".tabs a", { hasText: /^Ground Floor$/ }).click();
+  await page.fill('input[name="q"]', "g02");
+  await page.locator('form[action="/tenants"] button:has-text("Search")').click();
+  await page.waitForLoadState("networkidle");
+  const matchedRooms = await page.locator('table.responsive td[data-label="Room"]').allInnerTexts();
+  const roomSearchParams = new URL(page.url()).searchParams;
+  check("Room-number search is case-insensitive and preserves the floor and status filters",
+    matchedRooms.length > 0 && matchedRooms.every((room) => room.startsWith("G02-")) &&
+    roomSearchParams.has("floorId") && roomSearchParams.get("status") === "all");
+  await page.locator(".tabs a", { hasText: /^All floors$/ }).click();
+
   await page.fill('input[name="q"]', "zzz-no-such-tenant-zzz");
   await page.locator('form[action="/tenants"] button:has-text("Search")').click();
   await page.waitForLoadState("networkidle");

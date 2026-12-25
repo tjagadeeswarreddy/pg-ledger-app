@@ -132,11 +132,11 @@ export async function listTenants({ status = "active", floorId, roomId, search }
   }
   if (floorId) clauses.push(`f.id = ${Number(floorId)}`);
   if (roomId) clauses.push(`r.id = ${Number(roomId)}`);
-  // Free-text search box on the Tenants page — matches name or phone
-  // (ILIKE, so it's case-insensitive and works as a substring match on
-  // either field). `lit()` escapes the value, so the %wildcards% built here
-  // are still a safe SQL string literal, not raw interpolation.
-  if (search && search.trim()) clauses.push(`(t.full_name ILIKE ${lit("%" + search.trim() + "%")} OR t.phone ILIKE ${lit("%" + search.trim() + "%")})`);
+  const searchTerm = search?.trim();
+  if (searchTerm) {
+    const pattern = lit("%" + searchTerm + "%");
+    clauses.push(`(t.full_name ILIKE ${pattern} OR t.phone ILIKE ${pattern} OR r.room_no ILIKE ${pattern})`);
+  }
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
   return query(`
     SELECT t.*, r.room_no, f.name AS floor_name, f.id AS floor_id
