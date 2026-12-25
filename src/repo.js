@@ -151,12 +151,21 @@ function tenantSearchClause(search, { includePhone = false, roomNo = "r.room_no"
   ))`;
 }
 
+function upcomingCheckoutClause(today) {
+  const { start, end } = checkoutWindow(today);
+  return `t.status = 'active' AND t.notice_date IS NOT NULL
+    AND t.expected_vacate_date >= ${lit(start)} AND t.expected_vacate_date < ${lit(end)}`;
+}
+
+export async function upcomingCheckoutCount(today) {
+  const result = await one(`SELECT count(*) AS count FROM tenants t WHERE ${upcomingCheckoutClause(today)}`);
+  return Number(result.count);
+}
+
 export async function listTenants({ status = "active", floorId, roomId, search, billing, checkout } = {}) {
   const clauses = [];
   if (checkout === "upcoming") {
-    const { start, end } = checkoutWindow();
-    clauses.push("t.status = 'active'", "t.notice_date IS NOT NULL",
-      `t.expected_vacate_date >= ${lit(start)} AND t.expected_vacate_date < ${lit(end)}`);
+    clauses.push(upcomingCheckoutClause());
   } else if (status === "notice") {
     clauses.push("t.status = 'active'", "t.notice_date IS NOT NULL");
   } else if (status !== "all") {

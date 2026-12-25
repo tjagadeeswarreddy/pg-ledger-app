@@ -1,6 +1,6 @@
 import { money, pill, escapeHtml } from "../render.js";
 import * as repo from "../repo.js";
-import { checkoutWindow, checkoutWindowDays, ledgerDate, reportMonth } from "../period.js";
+import { ledgerDate, reportMonth } from "../period.js";
 
 export async function dashboardPage() {
   const today = ledgerDate();
@@ -9,9 +9,9 @@ export async function dashboardPage() {
 
   await repo.ensureChargesForMonth(year, month, { today });
 
-  const [emptyRooms, floors, payments, upcoming, onNotice, rentActions] = await Promise.all([
+  const [emptyRooms, floors, payments, upcoming, onNotice, rentActions, checkoutCount] = await Promise.all([
     repo.getEmptyRooms(), repo.floorPerformance(year, month), repo.recentPayments(period, 6),
-    repo.upcomingDues(3), repo.tenantsOnNotice(period), repo.rentActionCounts(today),
+    repo.upcomingDues(3), repo.tenantsOnNotice(period), repo.rentActionCounts(today), repo.upcomingCheckoutCount(today),
   ]);
   const kpis = await repo.dashboardKpis(year, month, floors);
 
@@ -81,9 +81,6 @@ export async function dashboardPage() {
   // Filter to show only vacant beds (empty_beds > 0)
   const vacantBeds = emptyRooms.filter((r) => r.empty_beds > 0);
   const vacantBedCount = vacantBeds.reduce((sum, room) => sum + Number(room.empty_beds), 0);
-  const checkout = checkoutWindow(today);
-  const checkoutCount = onNotice.filter((tenant) =>
-    tenant.expected_vacate_date >= checkout.start && tenant.expected_vacate_date < checkout.end).length;
   const todayLabel = new Date(`${today}T00:00:00Z`).toLocaleDateString("en-IN", {
     weekday: "short", day: "numeric", month: "short", timeZone: "UTC",
   });
@@ -91,7 +88,7 @@ export async function dashboardPage() {
   const todayLinks = [
     { label: "Overdue rent", count: rentActions.overdue, href: `${rentMonthHref}&amp;due=overdue&amp;billing=rent`, tone: "bad", detail: "Past due this month" },
     { label: "Due today", count: rentActions.today, href: `${rentMonthHref}&amp;due=today`, tone: "warn", detail: "This month’s charges due today" },
-    { label: "Upcoming checkouts", count: checkoutCount, href: "/tenants?checkout=upcoming", tone: "neutral", detail: `Next ${checkoutWindowDays} days this month` },
+    { label: "Upcoming checkouts", count: checkoutCount, href: "/tenants?checkout=upcoming", tone: "neutral", detail: "Through next month" },
     { label: "Vacant beds", count: vacantBedCount, href: "/floors?availability=available", tone: "good", detail: "Across active rooms" },
   ];
 

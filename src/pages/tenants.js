@@ -1,6 +1,6 @@
 import { money, pill, escapeHtml, ordinal, voidPaymentCell, editPaymentCell, whatsappLink, requestIdField, compactFilterBar, icon, ICON, rentCarryNote } from "../render.js";
 import * as repo from "../repo.js";
-import { checkoutWindowDays, ledgerDate } from "../period.js";
+import { ledgerDate } from "../period.js";
 import { query, hasValue } from "../db.js";
 
 // One place for the Active/Notice/Vacated pill logic — a tenant "on notice"
@@ -194,7 +194,7 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
     </div>` : "";
   const checkoutFilter = checkout ? `
     <div class="worklist-context">
-      <span><strong>Upcoming checkouts</strong> · Next ${checkoutWindowDays} days this month</span>
+      <span><strong>Upcoming checkouts</strong> · Through next month</span>
       <a href="${tenantHref({ checkout: null, sort: sort === "checkout" ? null : sort })}">Clear checkout filter</a>
     </div>` : "";
   const noTenants = search ? `No tenants match “${escapeHtml(search)}” in this view.`
