@@ -1,6 +1,6 @@
 import { escapeHtml, money } from "../render.js";
 import { reportMonth } from "../period.js";
-import { spendingLabels } from "../spending.js";
+import { chartSpendingLabels } from "../spending.js";
 
 const shortMonth = new Intl.DateTimeFormat("en-IN", { month: "short", timeZone: "UTC" });
 const compactMoney = new Intl.NumberFormat("en-IN", {
@@ -9,9 +9,10 @@ const compactMoney = new Intl.NumberFormat("en-IN", {
 
 const cashFlowSeries = [
   { key: "income", label: "Rent received", className: "cash-flow-income" },
-  { key: "pg", label: spendingLabels.pg, className: "cash-flow-expense" },
-  { key: "personal", label: spendingLabels.personal, className: "cash-flow-personal" },
+  { key: "pg", label: chartSpendingLabels.pg, className: "cash-flow-expense" },
+  { key: "personal", label: chartSpendingLabels.personal, className: "cash-flow-personal" },
 ];
+const investmentSeries = { key: "investment", label: chartSpendingLabels.investment, className: "cash-flow-investment" };
 
 function axisBound(amount) {
   if (!amount) return 0;
@@ -19,17 +20,24 @@ function axisBound(amount) {
   return Math.ceil(amount / step) * step;
 }
 
-export function cashFlowChart({ rows, period, accounts, accountId, spending }) {
+export function cashFlowChart({ rows, period, accounts, accountId, spending, investmentCategories = [], selectedCategory }) {
   const months = rows.map((row) => {
     const income = Number(row.income);
     const pg = Number(row.pg_expenses);
     const personal = Number(row.personal_spending);
-    return { period: reportMonth(row.month), income, pg, personal, profit: income - pg, remaining: income - pg - personal };
+    return {
+      period: reportMonth(row.month), income, pg, personal, investment: Number(row.investments),
+      profit: income - pg, remaining: income - pg - personal,
+    };
   });
-  const visibleSeries = cashFlowSeries.filter(({ key }) => key === "income" || !spending || key === spending);
+  const showInvestments = spending === "investment";
+  const investmentLabel = selectedCategory?.label ?? investmentSeries.label;
+  const visibleSeries = showInvestments ? [{ ...investmentSeries, label: investmentLabel }] : cashFlowSeries.filter(({ key }) =>
+    key === "income" || !spending || key === spending);
   const showProfit = spending === "pg";
   const monthlyLabel = showProfit ? "PG profit" : "After personal spending";
-  const values = months.flatMap(({ income, pg, personal }) => [income, pg, personal]);
+  const values = showInvestments ? months.map(({ investment }) => investment) :
+    months.flatMap(({ income, pg, personal }) => [income, pg, personal]);
   const ceiling = axisBound(Math.max(0, ...values));
   const floor = -axisBound(-Math.min(0, ...values));
   const range = ceiling - floor || 1;
@@ -42,11 +50,12 @@ export function cashFlowChart({ rows, period, accounts, accountId, spending }) {
     const href = new URLSearchParams({ month: month.period.month, chartMonth: windowEnd.month });
     if (accountId) href.set("accountId", accountId);
     if (spending) href.set("spending", spending);
-    const monthlyAmount = showProfit ? month.profit : month.remaining;
+    if (selectedCategory) href.set("investmentCategory", selectedCategory.value);
+    const monthlyAmount = showInvestments ? month.investment : showProfit ? month.profit : month.remaining;
     const label = [
       `Open ${month.period.label} breakdown`,
       ...visibleSeries.map(({ key, label }) => `${label} ${money(month[key])}`),
-      `${monthlyLabel} ${money(monthlyAmount)}`,
+      ...(showInvestments ? [] : [`${monthlyLabel} ${money(monthlyAmount)}`]),
     ].join(". ");
     const bar = (className, amount) => `
       <span class="cash-flow-track"><span class="cash-flow-bar ${className}"
@@ -67,8 +76,11 @@ export function cashFlowChart({ rows, period, accounts, accountId, spending }) {
     const inactive = account.is_active !== "t" && account.is_active !== true;
     return `<option value="${account.id}"${String(account.id) === accountId ? " selected" : ""}>${escapeHtml(account.name)}${inactive ? " (inactive)" : ""}</option>`;
   }).join("");
-  const spendingOptions = Object.entries(spendingLabels).map(([value, label]) =>
+  const spendingOptions = Object.entries(chartSpendingLabels).map(([value, label]) =>
     `<option value="${value}"${value === spending ? " selected" : ""}>${label}</option>`
+  ).join("");
+  const investmentOptions = investmentCategories.map(({ value, label }) =>
+    `<option value="${escapeHtml(value)}"${value === selectedCategory?.value ? " selected" : ""}>${escapeHtml(label)}</option>`
   ).join("");
 
   return `
@@ -78,7 +90,7 @@ export function cashFlowChart({ rows, period, accounts, accountId, spending }) {
           <h2 id="cash-flow-heading">Monthly cash flow</h2>
           <p class="cash-flow-period">${months[0].period.label} – ${windowEnd.label}</p>
         </div>
-        <form method="get" action="/accounts" class="cash-flow-filter">
+        <form method="get" action="/accounts" class="cash-flow-filter${showInvestments ? " cash-flow-filter-investments" : ""}">
           <input type="hidden" name="month" value="${period.month}">
           <input type="hidden" name="chartMonth" value="${windowEnd.month}">
           <label class="field"><span>Account</span>
@@ -87,6 +99,9 @@ export function cashFlowChart({ rows, period, accounts, accountId, spending }) {
           <label class="field"><span>Spending</span>
             <select name="spending"><option value="">All spending</option>${spendingOptions}</select>
           </label>
+          ${showInvestments ? `<label class="field"><span>Investment category</span>
+            <select name="investmentCategory"><option value="">All categories</option>${investmentOptions}</select>
+          </label>` : ""}
           <button type="submit" class="btn">Apply</button>
         </form>
       </header>
@@ -95,14 +110,16 @@ export function cashFlowChart({ rows, period, accounts, accountId, spending }) {
         <div><dt>Rent received</dt><dd>${money(selected.income)}</dd></div>
         <div><dt>PG expenses</dt><dd>${money(selected.pg)}</dd></div>
         <div><dt>PG profit</dt><dd class="${selected.profit < 0 ? "cash-flow-negative" : ""}">${money(selected.profit)}</dd></div>
-        <div><dt>Personal spending</dt><dd>${money(selected.personal)}</dd></div>
+        <div><dt>Personal spending</dt><dd>${money(selected.personal)}</dd>
+          ${showInvestments ? `<dt style="margin-top:7px;">${selectedCategory ? escapeHtml(investmentLabel) : "Of which investments"}</dt><dd>${money(selected.investment)}</dd>` : ""}
+        </div>
         <div><dt>Left after personal spending</dt><dd class="${selected.remaining < 0 ? "cash-flow-negative" : ""}">${money(selected.remaining)}</dd></div>
       </dl>
       <div class="cash-flow-legend" aria-hidden="true">
-        ${visibleSeries.map(({ label, className }) => `<span><i class="${className}"></i>${label}</span>`).join("")}
-        <span>${monthlyLabel} by month</span>
+        ${visibleSeries.map(({ label, className }) => `<span><i class="${className}"></i>${escapeHtml(label)}</span>`).join("")}
+        ${showInvestments ? "" : `<span>${monthlyLabel} by month</span>`}
       </div>
-      ${!ceiling && !floor ? '<p class="cash-flow-period">No rent receipts or expenses in this period.</p>' : ""}
+      ${!ceiling && !floor ? `<p class="cash-flow-period">${showInvestments ? "No investments in this period." : "No rent receipts or expenses in this period."}</p>` : ""}
       <div class="cash-flow-chart" style="--month-count:${months.length};--zero:${position(0)}%">
         <div class="cash-flow-axis" aria-hidden="true">
           ${ticks.map((tick) => `<span style="bottom:${position(tick)}%">${compactMoney.format(tick)}</span>`).join("")}

@@ -105,6 +105,7 @@ ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS billed_room_no TEXT;
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS billed_due_on DATE;
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS charge_type TEXT NOT NULL DEFAULT 'rent'
   CHECK (charge_type IN ('rent', 'deposit'));
+ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS deposit_original_due_on DATE;
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS carried_from_charge_id INTEGER REFERENCES rent_charges(id);
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS carried_forward_amount INTEGER NOT NULL DEFAULT 0
   CHECK (carried_forward_amount >= 0);
@@ -203,6 +204,11 @@ CREATE TABLE IF NOT EXISTS expenses (
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS request_id UUID;
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS spending_type TEXT NOT NULL DEFAULT 'pg'
   CHECK (spending_type IN ('pg', 'personal'));
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS investment_category TEXT
+  CHECK (investment_category IS NULL OR (
+    spending_type = 'personal' AND lower(btrim(category)) = 'investment'
+    AND char_length(investment_category) BETWEEN 1 AND 80
+  ));
 CREATE UNIQUE INDEX IF NOT EXISTS expenses_request_id_key ON expenses(request_id);
 
 CREATE TABLE IF NOT EXISTS complaints (

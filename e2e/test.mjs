@@ -822,7 +822,7 @@ async function login(page) {
   check("Deleting an expense removes it from the active list", !(await page.content()).includes("E2E Test Expense (edited)"));
 
   await page.locator("summary:has-text('Log an expense')").click();
-  const expenseForm = page.locator('form[action="/expenses"]');
+  const expenseForm = page.locator('form[method="post"][action="/expenses"]');
   await expenseForm.getByRole("combobox", { name: "Spending type" }).selectOption("personal");
   await expenseForm.locator('input[name="category"]').fill("E2E Personal Spending");
   await expenseForm.locator('input[name="amount"]').fill("700");
@@ -830,6 +830,15 @@ async function login(page) {
   await page.getByRole("navigation", { name: "Spending type" }).getByRole("link", { name: "Personal spending" }).click();
   const personalExpenseRow = page.locator("table tbody tr", { hasText: "E2E Personal Spending" });
   check("Personal spending is saved and shown separately", await personalExpenseRow.locator('td[data-label="Spending type"]').innerText() === "Personal spending");
+
+  await page.locator("summary:has-text('Log an expense')").click();
+  await expenseForm.getByRole("combobox", { name: "Personal category" }).selectOption({ label: "Investment" });
+  await expenseForm.getByLabel("Investment category", { exact: true }).fill("E2E Investment Category");
+  await expenseForm.locator('input[name="amount"]').fill("450");
+  await expenseForm.getByRole("button", { name: "Save", exact: true }).click();
+  const investmentRow = page.getByRole("row", { name: /E2E Investment Category/ });
+  check("Selecting Investment saves the category on a personal expense", await investmentRow.locator('td[data-label="Spending type"]').innerText() === "Personal spending");
+
   await page.goto(`${BASE}/accounts`);
   await cashFlow.getByRole("combobox", { name: "Spending", exact: true }).selectOption("personal");
   await cashFlow.getByRole("button", { name: "Apply", exact: true }).click();
@@ -837,6 +846,19 @@ async function login(page) {
     await cashFlow.locator(".cash-flow-bar.cash-flow-personal").count() === 6 &&
     await cashFlow.locator(".cash-flow-bar.cash-flow-expense").count() === 0 &&
     (await cashFlow.locator(".cash-flow-totals").innerText()).includes("Left after personal spending"));
+  const displayedMonths = await cashFlow.locator(".cash-flow-month-label").allTextContents();
+  await cashFlow.getByRole("combobox", { name: "Spending", exact: true }).selectOption("investment");
+  await cashFlow.getByRole("button", { name: "Apply", exact: true }).click();
+  check("Investments are shown alone across the same months",
+    await cashFlow.locator(".cash-flow-bar.cash-flow-investment").count() === displayedMonths.length &&
+    await cashFlow.locator(".cash-flow-bar:not(.cash-flow-investment)").count() === 0 &&
+    (await cashFlow.locator(".cash-flow-month-label").allTextContents()).join() === displayedMonths.join());
+  const investmentCategoryFilter = cashFlow.getByRole("combobox", { name: "Investment category", exact: true });
+  await investmentCategoryFilter.selectOption({ label: "E2E Investment Category" });
+  await cashFlow.getByRole("button", { name: "Apply", exact: true }).click();
+  check("The Investment chart shows the selected category's monthly amount",
+    await cashFlow.getByRole("link", { name: /E2E Investment Category ₹450/ }).count() === 1 &&
+    (await cashFlow.locator(".cash-flow-month-label").allTextContents()).join() === displayedMonths.join());
 
   // 18. Give notice, cancel it, then vacate (with a deposit refund) the test
   // tenant we created — cleanup, and coverage for all three new actions.

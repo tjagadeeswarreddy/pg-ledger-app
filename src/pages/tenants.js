@@ -529,7 +529,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
             </div>
           </form>
         </div>` : ""}
-        ${repo.canCarryRentForward(c, today) ? `<a class="btn small" href="/rent/charge/${c.id}#carry-forward">Move to this month</a>` : ""}
+        ${repo.canCarryChargeForward(c, today) ? `<a class="btn small" href="/rent/charge/${c.id}#carry-forward">Move to this month</a>` : ""}
         <a class="icon-btn ghost" href="/rent/charge/${c.id}" title="View full payment history">${icon(ICON.history, 13)}</a>`;
     }
 
