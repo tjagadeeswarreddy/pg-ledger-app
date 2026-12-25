@@ -105,8 +105,15 @@ ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS billed_room_no TEXT;
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS billed_due_on DATE;
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS charge_type TEXT NOT NULL DEFAULT 'rent'
   CHECK (charge_type IN ('rent', 'deposit'));
-CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_monthly_rent_key
-  ON rent_charges(tenant_id, period_year, period_month) WHERE service_date IS NULL AND charge_type = 'rent';
+ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS carried_from_charge_id INTEGER REFERENCES rent_charges(id);
+ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS carried_forward_amount INTEGER NOT NULL DEFAULT 0
+  CHECK (carried_forward_amount >= 0);
+CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_recurring_monthly_key
+  ON rent_charges(tenant_id, period_year, period_month)
+  WHERE service_date IS NULL AND charge_type = 'rent' AND carried_from_charge_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_carry_source_key
+  ON rent_charges(carried_from_charge_id) WHERE carried_from_charge_id IS NOT NULL;
+DROP INDEX IF EXISTS rent_charges_monthly_rent_key;
 CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_deposit_key ON rent_charges(tenant_id) WHERE charge_type = 'deposit';
 DROP INDEX IF EXISTS rent_charges_monthly_key;
 CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_daily_key ON rent_charges(tenant_id, service_date) WHERE service_date IS NOT NULL;

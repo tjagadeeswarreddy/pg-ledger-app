@@ -1,4 +1,4 @@
-import { money, pill, escapeHtml, ordinal, voidPaymentCell, editPaymentCell, whatsappLink, requestIdField, compactFilterBar, icon, ICON } from "../render.js";
+import { money, pill, escapeHtml, ordinal, voidPaymentCell, editPaymentCell, whatsappLink, requestIdField, compactFilterBar, icon, ICON, rentCarryNote } from "../render.js";
 import * as repo from "../repo.js";
 import { checkoutWindowDays, ledgerDate } from "../period.js";
 import { query, hasValue } from "../db.js";
@@ -465,11 +465,14 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
     const isDeposit = c.charge_type === "deposit";
     const exp = Number(c.expected_amount);
     const paid = Number(c.paid_amount);
+    const carriedAmount = Number(c.carried_forward_amount);
     const outstanding = c.status === "waived" ? 0 : Math.max(exp - paid, 0);
-    const adjusted = hasValue(c.original_amount) && Number(c.original_amount) !== exp;
+    const adjusted = hasValue(c.original_amount) && Number(c.original_amount) !== exp + carriedAmount;
+    const carryNote = rentCarryNote(c);
 
     let statusPill;
     if (c.status === "waived") statusPill = pill("Waived", "neutral");
+    else if (outstanding === 0 && carriedAmount) statusPill = pill("Carried forward", "neutral");
     else if (outstanding === 0) statusPill = pill("Paid", "good");
     else if (paid > 0) statusPill = pill("Partial", "warn");
     else if (c.due_date < today) statusPill = pill("Overdue", "bad");
@@ -501,7 +504,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
             </div>
           </form>
         </div>` : ""}
-        ${isDeposit ? "" : `<div class="inline-edit">
+        ${isDeposit || carriedAmount ? "" : `<div class="inline-edit">
           <input type="checkbox" id="${editCb}" class="ie-toggle">
           <label for="${editCb}" class="icon-btn ghost" title="Edit amount">${icon(ICON.pencil, 13)}</label>
           <form method="post" action="/rent/${c.id}/edit-amount" class="ie-form popover">
@@ -514,7 +517,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
             </div>
           </form>
         </div>`}
-        <div class="inline-edit">
+        ${!carriedAmount || outstanding > 0 ? `<div class="inline-edit">
           <input type="checkbox" id="${waiveCb}" class="ie-toggle">
           <label for="${waiveCb}" class="icon-btn ghost" title="Waive this due">${icon(ICON.waive, 13)}</label>
           <form method="post" action="/rent/${c.id}/waive" class="ie-form popover">
@@ -525,13 +528,14 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
               <label for="${waiveCb}" class="icon-btn bad" title="Cancel">${icon(ICON.x, 13)}</label>
             </div>
           </form>
-        </div>
+        </div>` : ""}
+        ${repo.canCarryRentForward(c, today) ? `<a class="btn small" href="/rent/charge/${c.id}#carry-forward">Move to this month</a>` : ""}
         <a class="icon-btn ghost" href="/rent/charge/${c.id}" title="View full payment history">${icon(ICON.history, 13)}</a>`;
     }
 
     return `
     <tr>
-      <td data-label="Period">${isDeposit ? `Deposit · ${c.due_date}` : c.service_date || `${c.period_year}-${String(c.period_month).padStart(2, "0")}`}</td>
+      <td data-label="Period">${isDeposit ? `Deposit · ${c.due_date}` : c.service_date || `${c.period_year}-${String(c.period_month).padStart(2, "0")}`}${carryNote ? `<div class="lbl">${escapeHtml(carryNote)}</div>` : ""}</td>
       <td class="num" data-label="Expected">${money(exp)}${adjusted ? `<div style="font-size:11px;color:var(--ink-faint);margin-top:2px;" title="${escapeHtml(c.adjusted_reason || "")}">was ${money(c.original_amount)}</div>` : ""}</td>
       <td class="num" data-label="Outstanding" style="color:${outstanding > 0 ? "var(--bad)" : "var(--ink-faint)"};">${money(outstanding)}</td>
       <td data-label="Status">${statusPill}</td>
