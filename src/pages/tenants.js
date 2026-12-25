@@ -1,4 +1,4 @@
-import { money, pill, escapeHtml, ordinal, voidPaymentCell, editPaymentCell, whatsappLink, paymentRequestField, icon, ICON } from "../render.js";
+import { money, pill, escapeHtml, ordinal, voidPaymentCell, editPaymentCell, whatsappLink, paymentRequestField, compactFilterBar, icon, ICON } from "../render.js";
 import * as repo from "../repo.js";
 import { ledgerDate } from "../period.js";
 import { query, hasValue } from "../db.js";
@@ -14,9 +14,21 @@ function tenantStatusPill(t) {
 
 export async function tenantsListPage({ status = "active", floorId, roomId, search = "", billing, sort = "name", dir = "asc" } = {}) {
   const floors = await repo.listFloors();
-  let tenants = await repo.listTenants({ status, floorId, roomId, search, billing });
-  const room = roomId ? await repo.getRoom(roomId) : null;
-  const emptyRooms = await repo.getEmptyRooms();
+  const statuses = [["active", "Active"], ["notice", "On notice"], ["vacated", "Vacated"], ["all", "All statuses"]];
+  status = statuses.some(([value]) => value === status) ? status : "active";
+  billing = billing === "daily" || billing === "monthly" ? billing : "";
+  floorId = floors.some((floor) => String(floor.id) === String(floorId)) ? String(floorId) : "";
+  sort = ["name", "room", "rent", "payment"].includes(sort) ? sort : "name";
+  dir = dir === "desc" ? "desc" : "asc";
+  const selectedRoom = /^\d+$/.test(String(roomId)) ? await repo.getRoom(roomId) : null;
+  const room = selectedRoom && (!floorId || String(selectedRoom.floor_id) === floorId) ? selectedRoom : null;
+  roomId = room?.id;
+  const tenants = await repo.listTenants({ status, floorId, roomId, search, billing });
+  const filters = { status, floorId, roomId, billing, q: search, sort, dir };
+  const tenantHref = (overrides) => {
+    const params = Object.entries({ ...filters, ...overrides }).filter(([, value]) => value != null && value !== "");
+    return escapeHtml("/tenants?" + new URLSearchParams(params));
+  };
 
   // Fetch payment status for active tenants (for current month)
   const today = new Date();
@@ -99,7 +111,7 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
       <td data-label="Status">${tenantStatusPill(t)}</td>
       <td data-label="">${t.status === "vacated" ? `
         <form method="post" action="/tenants/${t.id}/delete" onsubmit="return confirm('Permanently delete ${escapeHtml(t.full_name)}? This removes their profile and full billing history — it cannot be undone.');" style="display:inline;">
-          <input type="hidden" name="redirectTo" value="/tenants?status=${status}${floorId ? `&floorId=${floorId}` : ""}${roomId ? `&roomId=${roomId}` : ""}${search ? `&q=${encodeURIComponent(search)}` : ""}">
+          <input type="hidden" name="redirectTo" value="${tenantHref()}">
           <button type="submit" class="icon-btn bad" title="Delete tenant">${icon(ICON.x, 13)}</button>
         </form>` : ""}</td>
     </tr>`;
@@ -113,7 +125,7 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
   const tenantCards = tenants.map((t) => {
     const deleteBtn = t.status === "vacated" ? `
       <form method="post" action="/tenants/${t.id}/delete" onsubmit="return confirm('Permanently delete ${escapeHtml(t.full_name)}? This removes their profile and full billing history — it cannot be undone.');" style="display:inline;">
-        <input type="hidden" name="redirectTo" value="/tenants?status=${status}${floorId ? `&floorId=${floorId}` : ""}${roomId ? `&roomId=${roomId}` : ""}${search ? `&q=${encodeURIComponent(search)}` : ""}">
+        <input type="hidden" name="redirectTo" value="${tenantHref()}">
         <button type="submit" class="icon-btn bad" title="Delete tenant">${icon(ICON.x, 11)}</button>
       </form>` : "";
     return `
@@ -154,71 +166,36 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
       </div>`;
   }).join("");
 
-  billing = billing === "daily" || billing === "monthly" ? billing : "";
-  const billingQS = billing ? `&billing=${billing}` : "";
-
-  // Helper to create sortable header links
   function sortHeader(label, sortKey) {
     const isCurrent = sort === sortKey;
     const newDir = isCurrent && dir === "asc" ? "desc" : "asc";
     const arrow = isCurrent ? (dir === "asc" ? " ↑" : " ↓") : "";
-    const qs = `?status=${status}${floorId ? `&floorId=${floorId}` : ""}${roomId ? `&roomId=${roomId}` : ""}${search ? `&q=${encodeURIComponent(search)}` : ""}${billingQS}&sort=${sortKey}&dir=${newDir}`;
-    return `<a href="/tenants${qs}" style="text-decoration:none;color:inherit;display:flex;align-items:center;gap:4px;cursor:pointer;">${label}${arrow}</a>`;
+    return `<a href="${tenantHref({ sort: sortKey, dir: newDir })}" style="text-decoration:none;color:inherit;display:flex;align-items:center;gap:4px;">${label}${arrow}</a>`;
   }
 
-  // Each tab/filter set preserves the others — switching floor, status, or
-  // room keeps whatever search text was typed too (same query-string-
-  // composition pattern used throughout this page), so filtering doesn't
-  // silently throw away a search the owner already typed.
-  const roomQS = roomId ? `&roomId=${roomId}` : "";
-  const searchQS = search ? `&q=${encodeURIComponent(search)}` : "";
-  const floorQS = (floorId ? `&floorId=${floorId}` : "") + roomQS + searchQS + billingQS;
-  const floorTabs = [`<a href="/tenants?status=${status}${roomQS}${searchQS}${billingQS}" class="${!floorId ? "active" : ""}">All floors</a>`]
-    .concat(floors.map((f) => `<a href="/tenants?status=${status}&floorId=${f.id}${roomQS}${searchQS}${billingQS}" class="${String(floorId) === String(f.id) ? "active" : ""}">${escapeHtml(f.name)}</a>`))
-    .join("");
-
-  // Arrived here via a room click on Floors & Rooms — a small banner says so
-  // and offers a one-click way back to the unfiltered list (keeping whatever
-  // floor/status tab was already selected).
-  const roomBanner = room ? `
-    <div class="card" style="padding:10px 16px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;">
-      <div style="font-size:13px;">Showing tenants in <strong>${escapeHtml(room.floor_name)} · Room ${escapeHtml(room.room_no)}</strong></div>
-      <a href="/tenants?status=${status}${floorId ? `&floorId=${floorId}` : ""}${searchQS}" style="font-size:12.5px;">✕ Clear room filter</a>
+  const filterBar = compactFilterBar({
+    path: "/tenants",
+    search,
+    context: { roomId, sort, dir },
+    fields: [
+      { name: "status", label: "Status", value: status, defaultValue: "active", options: statuses },
+      { name: "floorId", label: "Floor", value: floorId, options: [["", "All floors"], ...floors.map((f) => [f.id, f.name])] },
+      { name: "billing", label: "Stay type", value: billing, options: [["", "All stays"], ["monthly", "Monthly"], ["daily", "Daily"]] },
+    ],
+  });
+  const roomFilter = room ? `
+    <div class="compact-room-filter">
+      <span>Showing tenants in <strong>${escapeHtml(room.floor_name)} · Room ${escapeHtml(room.room_no)}</strong></span>
+      <a href="${tenantHref({ roomId: null })}">Clear room filter</a>
     </div>` : "";
-
-  // Plain GET form — no JavaScript needed, the browser's own navigation does
-  // the filtering by reloading the page with ?q=. Hidden fields carry the
-  // status/floor/room tabs already selected so searching doesn't reset them.
-  const billingTabs = [["", "All stays"], ["monthly", "Monthly"], ["daily", "Daily"]].map(([value, label]) =>
-    `<a href="/tenants?status=${status}${floorId ? `&floorId=${floorId}` : ""}${roomQS}${searchQS}${value ? `&billing=${value}` : ""}" class="${value === billing ? "active" : ""}">${label}</a>`
-  ).join("");
-  const searchBar = `
-    <form method="get" action="/tenants" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
-      <input type="hidden" name="status" value="${status}">
-      ${floorId ? `<input type="hidden" name="floorId" value="${floorId}">` : ""}
-      ${roomId ? `<input type="hidden" name="roomId" value="${roomId}">` : ""}
-      ${billing ? `<input type="hidden" name="billing" value="${billing}">` : ""}
-      <input type="search" name="q" value="${escapeHtml(search)}" placeholder="Search by name, phone, or room number…"
-        style="flex:1;min-width:180px;max-width:320px;padding:8px 10px;border:1px solid var(--line);border-radius:7px;font-family:inherit;font-size:13.5px;color:var(--ink);background:var(--surface);">
-      <button type="submit" class="btn small">Search</button>
-      ${search ? `<a class="btn small" href="/tenants?status=${status}${floorId ? `&floorId=${floorId}` : ""}${roomQS}${billingQS}">✕ Clear search</a>` : ""}
-    </form>`;
 
   return `
     <div class="toolbar">
       <h1>Tenants</h1>
       <a class="btn primary" href="/tenants/new">+ Add tenant</a>
     </div>
-    <div class="tabs">
-      <a href="/tenants?status=active${floorQS}" class="${status === "active" ? "active" : ""}">Active</a>
-      <a href="/tenants?status=notice${floorQS}" class="${status === "notice" ? "active" : ""}">Notice</a>
-      <a href="/tenants?status=vacated${floorQS}" class="${status === "vacated" ? "active" : ""}">Vacated</a>
-      <a href="/tenants?status=all${floorQS}" class="${status === "all" ? "active" : ""}">All</a>
-    </div>
-    <div class="tabs">${floorTabs}</div>
-    <div class="tabs" aria-label="Stay type">${billingTabs}</div>
-    ${roomBanner}
-    ${searchBar}
+    ${filterBar}
+    ${roomFilter}
     <div class="card" style="padding:6px 20px;">
       <div class="tenant-table-wrap">
         <table class="responsive">

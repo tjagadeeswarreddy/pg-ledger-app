@@ -1,4 +1,4 @@
-import { money, pill, escapeHtml, icon, ICON, voidPaymentCell, editPaymentCell, whatsappLink, paymentRequestField } from "../render.js";
+import { money, pill, escapeHtml, icon, ICON, voidPaymentCell, editPaymentCell, whatsappLink, paymentRequestField, compactFilterBar } from "../render.js";
 import * as repo from "../repo.js";
 import { hasValue } from "../db.js";
 import { ledgerDate } from "../period.js";
@@ -9,7 +9,7 @@ export async function rentPage({ year, month, floorId, accountId, billing }) {
   month = Number(month);
   if (!Number.isInteger(year) || year < 1900 || year > 9998) year = currentYear;
   if (!Number.isInteger(month) || month < 1 || month > 12) month = currentMonth;
-  floorId = /^\d+$/.test(String(floorId)) ? floorId : null;
+  floorId = /^\d+$/.test(String(floorId)) ? String(floorId) : "";
   billing = billing === "monthly" || billing === "daily" ? billing : "";
 
   // The idempotent generator: safe to call every time this page loads.
@@ -268,13 +268,21 @@ export async function rentPage({ year, month, floorId, accountId, billing }) {
   const cards = cardsArr.join("");
 
 
-  const floorTabs = [`<a href="/rent?year=${year}&month=${month}${billingQS}${accountQS}" class="${!floorId ? "active" : ""}">All floors</a>`]
-    .concat(floors.map((f) => `<a href="/rent?year=${year}&month=${month}&floorId=${f.id}${billingQS}${accountQS}" class="${String(floorId) === String(f.id) ? "active" : ""}">${escapeHtml(f.name)}</a>`))
-    .join("");
-
-  const billingTabs = [["", "All charges"], ["monthly", "Monthly"], ["daily", "Daily"]].map(([value, label]) =>
-    `<a href="/rent?year=${year}&month=${month}${floorQS}${accountQS}${value ? `&billing=${value}` : ""}" class="${value === billing ? "active" : ""}">${label}</a>`
-  ).join("");
+  const monthNavigation = `
+    <nav class="compact-filter-month" aria-label="Rent month">
+      <a class="btn" href="/rent?year=${prev.y}&amp;month=${prev.m}${escapeHtml(allQS)}" aria-label="Previous month" title="Previous month">‹</a>
+      <span>${monthLabel}</span>
+      <a class="btn" href="/rent?year=${next.y}&amp;month=${next.m}${escapeHtml(allQS)}" aria-label="Next month" title="Next month">›</a>
+    </nav>`;
+  const filterBar = compactFilterBar({
+    path: "/rent",
+    leading: monthNavigation,
+    context: { year, month, accountId },
+    fields: [
+      { name: "floorId", label: "Floor", value: floorId, options: [["", "All floors"], ...floors.map((f) => [f.id, f.name])] },
+      { name: "billing", label: "Charge type", value: billing, options: [["", "All charges"], ["monthly", "Monthly"], ["daily", "Daily"]] },
+    ],
+  });
 
   const notDueRows = notDueYet.map((t) => `
     <tr>
@@ -306,15 +314,10 @@ export async function rentPage({ year, month, floorId, accountId, billing }) {
     <div class="toolbar">
       <div>
         <h1 class="hide-mobile">Rent Collection</h1><h1 style="display:none;font-size:18px;" class="show-mobile">Rent</h1>
-        <div class="lbl" style="margin-top:3px;">${monthLabel}${createdCount ? ` · added ${createdCount} new due${createdCount === 1 ? "" : "s"} today` : ""}${notDueYet.length ? ` · ${notDueYet.length} tenant${notDueYet.length === 1 ? "" : "s"} without a charge` : ""}</div>
-      </div>
-      <div style="display:flex;gap:8px;">
-        <a class="btn" href="/rent?year=${prev.y}&month=${prev.m}${allQS}">&larr; Prev</a>
-        <a class="btn" href="/rent?year=${next.y}&month=${next.m}${allQS}">Next &rarr;</a>
+        ${createdCount ? `<div class="lbl" style="margin-top:3px;">Added ${createdCount} new due${createdCount === 1 ? "" : "s"}</div>` : ""}
       </div>
     </div>
-    <div class="tabs">${floorTabs}</div>
-    <div class="tabs" aria-label="Charge type">${billingTabs}</div>
+    ${filterBar}
     <div class="card" style="padding:6px 20px;">
       <div class="rent-table-wrap">
         <table class="responsive">

@@ -57,6 +57,18 @@ function localRedirect(fallback, value, notice) {
   return destination.pathname + destination.search;
 }
 
+function tenantListFilters(params, defaultStatus = "active") {
+  return {
+    status: params.get("status") || defaultStatus,
+    floorId: params.get("floorId"),
+    roomId: params.get("roomId"),
+    search: params.get("q") || "",
+    billing: params.get("billing"),
+    sort: params.get("sort"),
+    dir: params.get("dir"),
+  };
+}
+
 // The session cookie gets a `Secure` attribute (browser refuses to ever send
 // it over plain HTTP) whenever the request itself arrived over HTTPS — either
 // directly (req.socket.encrypted, if this process is ever given a TLS cert
@@ -196,11 +208,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/tenants" && req.method === "GET") {
-      const status = url.searchParams.get("status") || "active";
-      const floorId = url.searchParams.get("floorId");
-      const roomId = url.searchParams.get("roomId");
-      const search = url.searchParams.get("q") || "";
-      const body = await tenantsListPage({ status, floorId, roomId, search, billing: url.searchParams.get("billing") });
+      const body = await tenantsListPage(tenantListFilters(url.searchParams));
       return sendHtml(res, 200, layout({ title: "Tenants", active: "/tenants", user, body }));
     }
     if (path === "/tenants/new" && req.method === "GET") {
@@ -317,7 +325,7 @@ const server = http.createServer(async (req, res) => {
       if (form.redirectTo) {
         try {
           const u = new URL(form.redirectTo, "http://x");
-          listArgs = { status: u.searchParams.get("status") || "vacated", floorId: u.searchParams.get("floorId") };
+          listArgs = tenantListFilters(u.searchParams, "vacated");
         } catch { /* keep the default */ }
       }
       try {

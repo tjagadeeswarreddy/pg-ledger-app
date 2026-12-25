@@ -204,64 +204,64 @@ async function login(page) {
   check("Tenants list loads", (await page.content()).includes("Tenants"));
   check("Desktop: tenants list has no horizontal overflow", await noHOverflow(page));
 
-  // 5b. Floor filter on the Tenants list — same tabs pattern as Rent Collection.
+  // Desktop filters share the search form and can be applied together.
+  const tenantFilters = page.getByRole("form", { name: "Filter results" });
+  const showTenants = () => tenantFilters.getByRole("button", { name: "Show results" }).click();
+  const floorSelect = tenantFilters.getByLabel("Floor", { exact: true });
+  const groundFloorId = await floorSelect.locator("option", { hasText: "Ground Floor" }).getAttribute("value");
   const allFloorsRowCount = await page.locator("table.responsive tbody tr").count();
-  check("Tenants list shows an 'All floors' tab plus one per floor", await page.locator(".tabs a", { hasText: "All floors" }).count() === 1 && await page.locator(".tabs a", { hasText: "Ground Floor" }).count() === 1);
-
-  await page.locator(".tabs a", { hasText: "Ground Floor" }).click();
+  await floorSelect.selectOption(groundFloorId);
+  await showTenants();
   await page.waitForLoadState("networkidle");
   await shot(page, "04b-tenants-floor-filtered.png");
-  const groundFloorRows = page.locator("table.responsive tbody tr");
-  const groundFloorRowCount = await groundFloorRows.count();
-  const groundFloorText = await groundFloorRows.allInnerTexts();
-  check("Filtering by Ground Floor shows fewer rows than 'All floors', all on that floor", groundFloorRowCount > 0 && groundFloorRowCount < allFloorsRowCount && groundFloorText.every((t) => t.includes("Ground Floor")));
-  check("Ground Floor tab is marked active and the URL carries floorId", page.url().includes("floorId") && (await page.locator(".tabs a.active", { hasText: "Ground Floor" }).count()) === 1);
+  const groundFloorRooms = await page.locator('table.responsive td[data-label="Room"]').allInnerTexts();
+  check("The floor dropdown limits the results and keeps its selected value",
+    groundFloorRooms.length > 0 && groundFloorRooms.length < allFloorsRowCount &&
+    groundFloorRooms.every((room) => room.startsWith("G")) && await floorSelect.inputValue() === groundFloorId);
 
-  // The floor filter composes with the status tabs, preserving whichever is active.
-  // Exact-text match for "All" — "All floors" also contains the substring "All",
-  // so a plain hasText:"All" would ambiguously match both tab rows.
-  await page.locator(".tabs a", { hasText: /^All$/ }).click();
+  await tenantFilters.getByLabel("Status", { exact: true }).selectOption("all");
+  await showTenants();
   await page.waitForLoadState("networkidle");
-  check("Switching status tab while floor-filtered keeps the floor filter applied", page.url().includes("status=all") && page.url().includes("floorId") && (await page.locator(".tabs a.active", { hasText: "Ground Floor" }).count()) === 1);
-
-  await page.locator(".tabs a", { hasText: "All floors" }).click();
+  check("Changing status keeps the selected floor",
+    new URL(page.url()).searchParams.get("status") === "all" && await floorSelect.inputValue() === groundFloorId);
+  await floorSelect.selectOption("");
+  await showTenants();
   await page.waitForLoadState("networkidle");
-  check("'All floors' clears the floor filter but keeps the status tab", !page.url().includes("floorId") && page.url().includes("status=all"));
+  check("All floors keeps the status filter", !new URL(page.url()).searchParams.get("floorId") &&
+    await tenantFilters.getByLabel("Status", { exact: true }).inputValue() === "all");
 
-  // 5c. Free-text search box — plain GET form, no JavaScript, just a page
-  // reload with ?q=. Pick a real tenant's name off the current (unfiltered,
-  // status=all) list rather than hardcoding one, so this doesn't depend on
-  // exact seed data — and capture this page's own row count as the baseline,
-  // since allFloorsRowCount above was measured back on the status=active tab.
   const unfilteredRowCount = await page.locator("table.responsive tbody tr").count();
-  const someTenantName = await page.locator(".card-id").first().innerText();
-  const firstWord = someTenantName.split(" ")[0];
-  await page.fill('input[name="q"]', firstWord);
-  await page.locator('form[action="/tenants"] button:has-text("Search")').click();
+  const firstWord = (await page.locator(".card-id").first().innerText()).split(" ")[0];
+  const searchTenants = tenantFilters.getByRole("searchbox", { name: "Search tenants" });
+  await searchTenants.fill(firstWord);
+  await showTenants();
   await page.waitForLoadState("networkidle");
-  check("Searching by name filters the tenant list to matches", page.url().includes(`q=${firstWord}`) && (await page.locator(".card-id", { hasText: firstWord }).count()) >= 1);
   const searchedRowCount = await page.locator("table.responsive tbody tr").count();
-  check("Search results are a subset of the unfiltered list", searchedRowCount > 0 && searchedRowCount <= unfilteredRowCount);
+  check("Search by name narrows the tenant list", searchedRowCount > 0 && searchedRowCount <= unfilteredRowCount &&
+    await page.locator(".card-id", { hasText: firstWord }).count() >= 1);
 
-  await page.locator(".tabs a", { hasText: /^Ground Floor$/ }).click();
-  await page.fill('input[name="q"]', "g02");
-  await page.locator('form[action="/tenants"] button:has-text("Search")').click();
+  await floorSelect.selectOption(groundFloorId);
+  await tenantFilters.getByLabel("Stay type").selectOption("monthly");
+  await searchTenants.fill("g02");
+  await showTenants();
   await page.waitForLoadState("networkidle");
   const matchedRooms = await page.locator('table.responsive td[data-label="Room"]').allInnerTexts();
   const roomSearchParams = new URL(page.url()).searchParams;
-  check("Room-number search is case-insensitive and preserves the floor and status filters",
+  check("Room search combines with the selected floor, status and stay type",
     matchedRooms.length > 0 && matchedRooms.every((room) => room.startsWith("G02-")) &&
-    roomSearchParams.has("floorId") && roomSearchParams.get("status") === "all");
-  await page.locator(".tabs a", { hasText: /^All floors$/ }).click();
+    roomSearchParams.get("floorId") === groundFloorId && roomSearchParams.get("status") === "all" &&
+    roomSearchParams.get("billing") === "monthly");
 
-  await page.fill('input[name="q"]', "zzz-no-such-tenant-zzz");
-  await page.locator('form[action="/tenants"] button:has-text("Search")').click();
+  await floorSelect.selectOption("");
+  await tenantFilters.getByLabel("Stay type").selectOption("");
+  await searchTenants.fill("zzz-no-such-tenant-zzz");
+  await showTenants();
   await page.waitForLoadState("networkidle");
-  check("A search with no matches shows the empty state naming the search term", (await page.content()).includes("No tenants match"));
-
-  await page.locator("a", { hasText: "✕ Clear search" }).click();
+  check("A search with no matches shows the empty state", (await page.content()).includes("No tenants match"));
+  await tenantFilters.getByRole("link", { name: "Clear search" }).click();
   await page.waitForLoadState("networkidle");
-  check("Clearing the search restores the full list", !page.url().includes("q=") && (await page.locator("table.responsive tbody tr").count()) === unfilteredRowCount);
+  check("Clearing search restores the full list", !new URL(page.url()).searchParams.has("q") &&
+    await page.locator("table.responsive tbody tr").count() === unfilteredRowCount);
 
   // 6. Add a new tenant (free bed: room G02, bed 3)
   await page.goto(`${BASE}/tenants/new`);
@@ -938,6 +938,23 @@ async function login(page) {
   check("Mobile: bottom-bar FAB opens Rent Collection", mpage.url().startsWith(`${BASE}/rent`));
   check("Mobile: rent table rows render as stacked cards (table head hidden)", !(await mpage.locator(".card table thead").first().isVisible()));
   check("Mobile: rent collection has no horizontal overflow", await noHOverflow(mpage));
+  const rentSheet = mpage.getByRole("dialog", { name: "Filters" });
+  const rentMonthLink = mpage.getByRole("link", { name: "Next month" });
+  const oldNextMonth = await rentMonthLink.getAttribute("href");
+  await mpage.getByRole("button", { name: "Filters", exact: true }).click();
+  await rentSheet.getByLabel("Floor", { exact: true }).selectOption(groundFloorId);
+  await rentSheet.getByLabel("Charge type").selectOption("daily");
+  await rentSheet.getByRole("button", { name: "Show results" }).click();
+  await mpage.waitForLoadState("networkidle");
+  const filteredNextMonth = new URL(await rentMonthLink.getAttribute("href"), BASE);
+  check("Mobile: rent month navigation retains both selected filters",
+    await mpage.getByRole("button", { name: "Filters (2)", exact: true }).isVisible() &&
+    filteredNextMonth.searchParams.get("billing") === "daily" &&
+    filteredNextMonth.searchParams.get("floorId") === groundFloorId);
+  await mpage.getByRole("button", { name: "Filters (2)", exact: true }).click();
+  await rentSheet.getByRole("link", { name: "Reset", exact: true }).click();
+  await mpage.waitForLoadState("networkidle");
+  check("Mobile: reset keeps the visible rent month", await rentMonthLink.getAttribute("href") === oldNextMonth);
 
   // Mobile card-identity treatment: the tenant name renders as a bold header at
   // the top of the card, and the now-redundant separate Room column is hidden.
@@ -977,6 +994,23 @@ async function login(page) {
   await mpage.waitForLoadState("networkidle");
   await shot(mpage, "29-mobile-tenants.png");
   check("Mobile: tenants list has no horizontal overflow", await noHOverflow(mpage));
+  const tenantSheet = mpage.getByRole("dialog", { name: "Filters" });
+  await mpage.getByRole("searchbox", { name: "Search tenants" }).fill("g02");
+  await mpage.getByRole("button", { name: "Filters", exact: true }).click();
+  check("Mobile: the tenant filters open in a modal sheet", await tenantSheet.isVisible());
+  await tenantSheet.getByLabel("Floor", { exact: true }).selectOption(groundFloorId);
+  await tenantSheet.getByLabel("Stay type").selectOption("monthly");
+  await tenantSheet.getByRole("button", { name: "Show results" }).click();
+  await mpage.waitForLoadState("networkidle");
+  check("Mobile: applying filters preserves the search and shows a filter count",
+    await mpage.getByRole("button", { name: "Filters (2)", exact: true }).isVisible() &&
+    new URL(mpage.url()).searchParams.get("q") === "g02");
+  await mpage.getByRole("button", { name: "Filters (2)", exact: true }).click();
+  await tenantSheet.getByRole("link", { name: "Reset", exact: true }).click();
+  await mpage.waitForLoadState("networkidle");
+  check("Mobile: reset clears filters while preserving search",
+    await mpage.getByRole("button", { name: "Filters", exact: true }).isVisible() &&
+    new URL(mpage.url()).searchParams.get("q") === "g02");
   check("Mobile: tenants list renders as stacked cards", !(await mpage.locator(".card table thead").first().isVisible()));
   const mTenantFirstRow = mpage.locator(".card table").first().locator("tbody tr").first();
   check("Mobile: tenants list card shows the tenant name as a bold header with Room hidden separately", await mTenantFirstRow.locator(".card-id").isVisible() && !(await mTenantFirstRow.locator("td.hide-mobile").isVisible()));

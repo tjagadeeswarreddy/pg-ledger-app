@@ -158,6 +158,100 @@ export function monthFilter(path, period, filters = {}) {
     </form>`;
 }
 
+export function compactFilterBar({ path, fields, context = {}, search, leading = "" }) {
+  const applied = Object.fromEntries(fields.map(({ name, value }) => [name, value]));
+  const count = fields.filter(({ value, defaultValue = "" }) => value !== defaultValue).length;
+  const entries = (values) => Object.entries(values).filter(([, value]) => value != null && value !== "");
+  const hidden = (values) => entries(values).map(([name, value]) =>
+    `<input type="hidden" name="${name}" value="${escapeHtml(String(value))}">`).join("");
+  const href = (values) => {
+    const query = new URLSearchParams(entries(values)).toString();
+    return escapeHtml(path + (query ? `?${query}` : ""));
+  };
+  const choices = fields.map(({ name, label, value, options }) => `
+    <label class="field">
+      <span>${label}</span>
+      <select name="${name}">
+        ${options.map(([option, caption]) =>
+          `<option value="${escapeHtml(String(option))}" ${value === String(option) ? "selected" : ""}>${escapeHtml(caption)}</option>`).join("")}
+      </select>
+    </label>`).join("");
+  const searchValue = escapeHtml(search || "");
+  const searchField = search == null ? "" : `
+    <div class="compact-filter-search">
+      <label class="field">
+        <span>Search tenants</span>
+        <input type="search" name="q" value="${searchValue}" placeholder="Name, phone, or room"${search ? ' class="has-clear"' : ""}>
+      </label>
+      ${search ? `<a class="compact-filter-clear-search" href="${href({ ...context, ...applied })}" aria-label="Clear search" title="Clear search">×</a>` : ""}
+    </div>`;
+  const resetHref = href({ ...context, q: search });
+
+  return `
+    <div class="compact-filters" id="compact-filters">
+      <form class="compact-filter-desktop" method="get" action="${path}" aria-label="Filter results">
+        ${hidden(context)}
+        ${leading}${searchField}${choices}
+        <button type="submit" class="btn">Show results</button>
+        ${count ? `<a class="linkbtn" href="${resetHref}" aria-label="Reset filters" data-filter-reset>Reset</a>` : ""}
+      </form>
+      <div class="compact-filter-mobile">
+        ${search == null ? leading : `
+          <form class="compact-filter-mobile-search" method="get" action="${path}" aria-label="Search tenants">
+            ${hidden({ ...context, ...applied })}
+            ${searchField}
+            <button type="submit" class="btn compact-filter-submit" aria-label="Search" title="Search">
+              ${icon('<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/>', 16)}
+            </button>
+          </form>`}
+        <button type="button" class="btn compact-filter-open" aria-haspopup="dialog" aria-controls="results-filter-sheet" data-filter-open>
+          Filters${count ? ` (${count})` : ""}
+        </button>
+      </div>
+      <dialog class="compact-filter-sheet" id="results-filter-sheet" aria-labelledby="filter-sheet-title">
+        <form method="get" action="${path}">
+          ${hidden(context)}
+          ${search == null ? "" : `<input type="hidden" name="q" value="${searchValue}">`}
+          <div class="compact-filter-sheet-head">
+            <h2 id="filter-sheet-title">Filters</h2>
+            <button type="button" class="btn compact-filter-clear" aria-label="Close filters" data-filter-close>×</button>
+          </div>
+          <div class="compact-filter-sheet-fields">${choices}</div>
+          <div class="compact-filter-sheet-actions">
+            <a class="btn" href="${resetHref}" data-filter-reset>Reset</a>
+            <button type="submit" class="btn primary">Show results</button>
+          </div>
+        </form>
+      </dialog>
+    </div>
+    <script>
+      (() => {
+        const filters = document.getElementById("compact-filters");
+        const sheet = filters.querySelector("dialog");
+        const mobileSearch = filters.querySelector(".compact-filter-mobile-search input[type=search]");
+        filters.querySelector("[data-filter-open]").addEventListener("click", () => {
+          sheet.querySelector("form").reset();
+          if (mobileSearch) sheet.querySelector("input[name=q]").value = mobileSearch.value;
+          sheet.showModal();
+        });
+        filters.querySelector("[data-filter-close]").addEventListener("click", () => sheet.close());
+        filters.querySelectorAll("[data-filter-reset]").forEach((link) => {
+          link.addEventListener("click", () => {
+            const search = link.closest("form").querySelector("input[name=q]");
+            if (!search) return;
+            const target = new URL(link.href);
+            if (search.value) target.searchParams.set("q", search.value);
+            else target.searchParams.delete("q");
+            link.href = target.href;
+          });
+        });
+        window.matchMedia("(max-width: 960px)").addEventListener("change", (event) => {
+          if (!event.matches && sheet.open) sheet.close();
+        });
+      })();
+    </script>`;
+}
+
 const WHATSAPP_ICON_PATH = '<path d="M20.5 11.5c0 4.7-3.8 8.5-8.5 8.5-1.5 0-2.9-.4-4.1-1.1L3 20l1.2-4.7A8.5 8.5 0 1 1 20.5 11.5Z"/><path d="M8.5 9c.2-.5.4-.7.9-.7h.6c.3 0 .5.1.6.4.2.5.6 1.5.7 1.7.1.2.1.4 0 .6-.1.2-.2.3-.4.5-.2.2-.3.3-.1.6.3.5 1 1.4 1.9 2.1 1.1.9 2 1.2 2.4 1.4.3.1.5.1.7-.1.2-.2.6-.7.8-1 .2-.2.4-.2.6-.1l1.5.7c.2.1.4.2.4.4.1.4 0 1-.3 1.5-.4.6-1.4 1-2.1 1-.6 0-2-.2-3.9-1.7-2.2-1.8-2.9-3.7-3-4.2-.1-.3-.5-1.1-.5-1.7 0-.5.2-.9.4-1.1Z"/>';
 
 // A small green WhatsApp icon next to a phone number — opens a wa.me chat
@@ -386,6 +480,35 @@ export const BASE_CSS = `
   .flash.bad { background:var(--bad-tint); color:var(--bad); }
   .month-filter { display:flex; flex-wrap:wrap; align-items:flex-end; gap:8px; margin-bottom:14px; }
   .month-filter input { max-width:100%; }
+  .compact-filters { margin-bottom:14px; }
+  .compact-filter-desktop { display:flex; align-items:flex-end; gap:8px; }
+  .compact-filter-desktop .btn, .compact-filter-desktop select, .compact-filter-desktop input { min-height:38px; }
+  .compact-filter-desktop > .field { min-width:0; max-width:132px; }
+  .compact-filter-desktop select { width:100%; }
+  .compact-filter-desktop .btn, .compact-filter-desktop .linkbtn { flex:none; }
+  .compact-filter-desktop .linkbtn { align-self:flex-end; min-height:38px; display:inline-flex; align-items:center; }
+  .compact-filter-search { position:relative; flex:1 1 132px; min-width:0; max-width:320px; }
+  .compact-filter-search input { min-width:0; width:100%; }
+  .compact-filter-search input.has-clear { padding-inline-end:36px; }
+  .compact-filter-search input.has-clear::-webkit-search-cancel-button { display:none; }
+  .compact-filter-clear-search { position:absolute; inset:auto 1px 1px auto; width:34px; height:36px;
+    display:grid; place-items:center; color:var(--ink-soft); font-size:20px; line-height:1; text-decoration:none; border-radius:6px; }
+  .compact-filter-clear { width:40px; min-height:40px; padding:0; font-size:20px; line-height:1; }
+  .compact-filter-mobile { display:none; }
+  .compact-filter-month { display:flex; align-items:center; gap:8px; min-width:0; }
+  .compact-filter-month span { font-size:13px; font-weight:600; text-align:center; min-width:0; }
+  .compact-filter-month .btn { width:40px; min-height:40px; padding:0; font-size:17px; flex:none; }
+  .compact-filter-sheet { position:fixed; inset:auto 0 0; margin:0 auto; width:min(100%, 520px); max-width:100%;
+    max-height:90vh; max-height:90dvh; overflow:auto; padding:16px 16px max(16px, env(safe-area-inset-bottom));
+    color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:16px 16px 0 0; }
+  .compact-filter-sheet::backdrop { background:rgba(20,24,19,.45); }
+  .compact-filter-sheet-head, .compact-filter-sheet-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .compact-filter-sheet-head { margin-bottom:14px; }
+  .compact-filter-sheet-head h2 { margin:0; font-size:17px; }
+  .compact-filter-sheet-fields { display:grid; gap:12px; }
+  .compact-filter-sheet select, .compact-filter-sheet-actions .btn { min-height:44px; }
+  .compact-filter-sheet-actions { margin-top:18px; }
+  .compact-room-filter { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0 0 10px; font-size:12.5px; color:var(--ink-soft); }
   .phone-edit-form { display:flex; align-items:flex-end; flex-wrap:wrap; gap:8px; margin-top:8px; }
   .property-capacity { display:flex; flex-wrap:wrap; gap:8px 18px; padding:12px 16px; margin-bottom:14px; }
   .property-capacity span { color:var(--ink-soft); }
@@ -396,6 +519,19 @@ export const BASE_CSS = `
   .tabs { display:flex; gap:4px; margin-bottom:16px; flex-wrap:wrap; }
   .tabs a { padding:7px 13px; border-radius:7px; font-size:13px; font-weight:600; text-decoration:none; color:var(--ink-soft); border:1px solid var(--line); background:var(--surface); }
   .tabs a.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+
+  @media (max-width: 960px) {
+    .compact-filter-desktop { display:none; }
+    .compact-filter-mobile { display:flex; align-items:flex-end; justify-content:space-between; gap:8px; }
+    .compact-filter-mobile-search { display:flex; align-items:flex-end; flex:1 1 auto; min-width:0; gap:4px; }
+    .compact-filter-mobile-search .field span {
+      position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+    }
+    .compact-filter-mobile-search .compact-filter-search { flex:1 1 0; max-width:none; }
+    .compact-filter-mobile-search input { min-height:40px; }
+    .compact-filter-submit { width:36px; min-height:40px; padding:0; flex:none; }
+    .compact-filter-open { min-height:40px; padding-inline:10px; flex:none; }
+  }
 
   /* ---- Mobile bottom tab bar (hidden on desktop; see the media query below) ---- */
   .bottombar { display:none; position:fixed; left:0; right:0; bottom:0; height:64px; background:var(--surface);
