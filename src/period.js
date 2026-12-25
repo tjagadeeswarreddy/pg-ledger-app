@@ -7,14 +7,9 @@ export function ledgerDate(now = new Date()) {
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
-export const checkoutWindowDays = 7;
-
 export function checkoutWindow(today = ledgerDate()) {
-  const end = new Date(`${today}T00:00:00Z`);
-  end.setUTCDate(end.getUTCDate() + checkoutWindowDays);
-  const nextWeek = end.toISOString().slice(0, 10);
-  const monthEnd = reportMonth(today.slice(0, 7)).end;
-  return { start: today, end: nextWeek < monthEnd ? nextWeek : monthEnd };
+  const currentMonth = reportMonth(today.slice(0, 7));
+  return { start: today, end: reportMonth(currentMonth.next).end };
 }
 
 export function reportMonth(value) {
