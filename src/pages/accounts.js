@@ -1,23 +1,21 @@
-import { money, pill, escapeHtml, icon, ICON } from "../render.js";
+import { money, pill, escapeHtml, icon, ICON, monthFilter } from "../render.js";
 import * as repo from "../repo.js";
+import { reportMonth } from "../period.js";
 
-export async function accountsPage() {
-  const accounts = await repo.listAllAccounts();
-  const { rows: incomeRows, total: incomeTotal } = await repo.accountsIncomeSummary();
-
-  // Fetch monthly stats for each account to display income/expenses this month
-  const monthlyStatsMap = {};
-  for (const a of accounts) {
-    monthlyStatsMap[a.id] = await repo.getAccountMonthlyStats(a.id);
-  }
+export async function accountsPage({ month } = {}) {
+  const period = reportMonth(month);
+  const [accounts, { rows: incomeRows, total: incomeTotal, totalExpenses }] = await Promise.all([
+    repo.listAllAccounts(), repo.accountsIncomeSummary(period),
+  ]);
 
   const incomeTableRows = incomeRows.map((r) => {
     const active = r.is_active === "t" || r.is_active === true;
 
     return `<tr>
-      <td data-label="Account"><a href="/accounts/${r.id}?type=credit">${escapeHtml(r.name)}</a>${active ? "" : " " + pill("Inactive", "neutral")}</td>
+      <td data-label="Account"><a href="/accounts/${r.id}?month=${period.month}&amp;view=income">${escapeHtml(r.name)}</a>${active ? "" : " " + pill("Inactive", "neutral")}</td>
       <td data-label="Type" class="hide-mobile">${escapeHtml(r.type)}</td>
-      <td class="num" data-label="Total income">${money(r.income)}</td>
+      <td class="num" data-label="Income">${money(r.income)}</td>
+      <td class="num" data-label="Expenses"><a href="/expenses?month=${period.month}&amp;accountId=${r.id}">${money(r.expenses)}</a></td>
     </tr>`;
   }).join("");
 
@@ -35,7 +33,6 @@ export async function accountsPage() {
       : `<form method="post" action="/accounts/${a.id}/reactivate" style="display:inline;">
            <button type="submit" class="icon-btn" title="Reactivate account">${icon(ICON.undo, 13)}</button>
          </form>`;
-    const monthlyStats = monthlyStatsMap[a.id] || { income: 0, expenses: 0 };
     return `
     <div class="card" style="padding:16px 18px;${active ? "" : "opacity:.6;"}">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;">
@@ -43,18 +40,10 @@ export async function accountsPage() {
         ${active ? "" : pill("Inactive", "neutral")}
       </div>
       <div class="acct-name" style="font-size:14.5px;font-weight:600;margin-top:6px;">${escapeHtml(a.name)}</div>
-      <div style="display:flex;gap:20px;margin-top:12px;font-size:13px;flex-direction:column;">
-        <div>
-          <div class="lbl" style="margin-bottom:4px;">Income this month</div>
-          <div class="mono" style="font-size:16px;font-weight:600;">${money(monthlyStats.income)}</div>
-        </div>
-        <div>
-          <div class="lbl" style="margin-bottom:4px;">Expenses this month</div>
-          <div class="mono" style="font-size:16px;font-weight:600;">${money(monthlyStats.expenses)}</div>
-        </div>
-      </div>
+      <div class="lbl" style="margin-top:12px;">Current balance</div>
+      <div class="mono" style="font-size:16px;font-weight:600;">${money(a.balance)}</div>
       <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;">
-        <a href="/accounts/${a.id}" style="font-size:12.5px;">view transactions →</a>
+        <a href="/accounts/${a.id}?month=${period.month}" style="font-size:12.5px;">View ledger →</a>
         <div class="inline-edit">
           <input type="checkbox" id="${cb}" class="ie-toggle">
           <span class="ie-view row-actions">
@@ -88,13 +77,14 @@ export async function accountsPage() {
         </form>
       </details>
     </div>
+    ${monthFilter("/accounts", period)}
     <div class="card" style="padding:6px 20px;margin-bottom:20px;">
-      <h2 style="padding-top:12px;">Income by account</h2>
+      <h2 style="padding-top:12px;">Income and expenses by account · ${period.label}</h2>
       <table class="responsive">
-        <thead><tr><th>Account / Payment</th><th class="hide-mobile">Date</th><th class="num">Amount</th></tr></thead>
-        <tbody>${incomeTableRows || `<tr><td colspan="3" style="color:var(--ink-faint);padding:14px 0;">No accounts yet.</td></tr>`}</tbody>
+        <thead><tr><th>Account</th><th class="hide-mobile">Type</th><th class="num">Income</th><th class="num">Expenses</th></tr></thead>
+        <tbody>${incomeTableRows || `<tr><td colspan="4" style="color:var(--ink-faint);padding:14px 0;">No accounts yet.</td></tr>`}</tbody>
         ${incomeRows.length ? `<tfoot><tr style="font-weight:600;border-top:1px solid var(--line);">
-          <td data-label="Total">Total</td><td class="hide-mobile"></td><td class="num" data-label="Total">${money(incomeTotal)}</td>
+          <td data-label="">Total</td><td class="hide-mobile"></td><td class="num" data-label="Income">${money(incomeTotal)}</td><td class="num" data-label="Expenses">${money(totalExpenses)}</td>
         </tr></tfoot>` : ""}
       </table>
     </div>
@@ -104,13 +94,18 @@ export async function accountsPage() {
   `;
 }
 
-export async function accountDetailPage(id, { type } = {}) {
+export async function accountDetailPage(id, { type, month, view } = {}) {
   const accounts = await repo.listAllAccounts();
   const account = accounts.find((a) => String(a.id) === String(id));
   if (!account) return null;
   const accountActive = account.is_active === "t" || account.is_active === true;
   const typeFilter = type === "credit" || type === "debit" ? type : null;
-  const txns = await repo.accountTransactions(id, { type: typeFilter });
+  const period = reportMonth(month);
+  const incomeView = view === "income";
+  const base = `/accounts/${account.id}`;
+  const href = (filters) => `${base}?${new URLSearchParams({ month: period.month, ...filters })}`;
+  const receipts = incomeView ? await repo.accountIncomePayments(id, period) : [];
+  const txns = incomeView ? [] : await repo.accountTransactions(id, { type: typeFilter, period });
 
   const rows = txns.map((t) => `
     <tr>
@@ -126,7 +121,7 @@ export async function accountDetailPage(id, { type } = {}) {
     { key: null, label: "All" },
     { key: "credit", label: "Credit" },
     { key: "debit", label: "Debit" },
-  ].map((tb) => `<a href="/accounts/${id}${tb.key ? `?type=${tb.key}` : ""}" class="${typeFilter === tb.key ? "active" : ""}">${tb.label}</a>`).join("");
+  ].map((tb) => `<a href="/accounts/${id}${month ? `?month=${period.month}${tb.key ? `&amp;type=${tb.key}` : ""}` : tb.key ? `?type=${tb.key}` : ""}" class="${typeFilter === tb.key ? "active" : ""}">${tb.label}</a>`).join("");
 
   return `
     <div class="toolbar">
@@ -134,14 +129,34 @@ export async function accountDetailPage(id, { type } = {}) {
         <h1>${escapeHtml(account.name)}</h1>
         <div class="lbl" style="margin-top:3px;">Balance: <span class="mono">${money(account.balance)}</span>${accountActive ? "" : " · " + pill("Inactive", "neutral")}</div>
       </div>
-      <a class="btn" href="/accounts">Back</a>
+      <a class="btn" href="/accounts?month=${period.month}">Back</a>
     </div>
+    ${monthFilter(base, period, incomeView ? { view: "income" } : { type: typeFilter })}
+    <div class="tabs">
+      <a href="${escapeHtml(href({ view: "income" }))}" class="${incomeView ? "active" : ""}">Income</a>
+      <a href="${escapeHtml(href({}))}" class="${incomeView ? "" : "active"}">Ledger</a>
+      <a href="/expenses?month=${period.month}&amp;accountId=${account.id}">Expenses</a>
+    </div>
+    ${incomeView ? `
+    <div class="card" style="padding:6px 20px;">
+      <h2 style="padding-top:12px;">Income · ${period.label}</h2>
+      <table class="responsive">
+        <thead><tr><th>Date received</th><th>Tenant</th><th>Method</th><th class="num">Amount</th></tr></thead>
+        <tbody>${receipts.map((p) => `<tr>
+          <td data-label="Date received">${p.pay_date}</td>
+          <td data-label="Tenant">${escapeHtml(p.full_name)} · ${escapeHtml(p.room_no)}</td>
+          <td data-label="Method">${escapeHtml(p.mode)}</td>
+          <td data-label="Amount" class="num">${money(p.amount)}</td>
+        </tr>`).join("") || '<tr><td colspan="4">No payments received this month.</td></tr>'}</tbody>
+        <tfoot><tr><td colspan="3">Total received</td><td data-label="Total received" class="num">${money(receipts.reduce((sum, p) => sum + Number(p.amount), 0))}</td></tr></tfoot>
+      </table>
+    </div>` : `
     <div class="tabs">${tabs}</div>
     <div class="card" style="padding:6px 20px;">
       <table class="responsive">
         <thead><tr><th>Date</th><th>Type</th><th class="num">Amount</th><th>Tenant</th><th>Source</th><th>Note</th></tr></thead>
         <tbody>${rows || `<tr><td colspan="6" style="color:var(--ink-faint);padding:14px 0;">No transactions yet.</td></tr>`}</tbody>
       </table>
-    </div>
+    </div>`}
   `;
 }

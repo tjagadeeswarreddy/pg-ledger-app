@@ -90,8 +90,7 @@ CREATE TABLE IF NOT EXISTS rent_charges (
   original_amount INTEGER,
   adjusted_reason TEXT,
   adjusted_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE(tenant_id, period_year, period_month)
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- Patches an already-created table (this file uses CREATE TABLE IF NOT EXISTS,
@@ -99,6 +98,11 @@ CREATE TABLE IF NOT EXISTS rent_charges (
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS original_amount INTEGER;
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS adjusted_reason TEXT;
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS adjusted_at TIMESTAMPTZ;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS billing_type TEXT CHECK (billing_type IN ('monthly', 'daily'));
+ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS service_date DATE;
+CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_monthly_key ON rent_charges(tenant_id, period_year, period_month) WHERE service_date IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_daily_key ON rent_charges(tenant_id, service_date) WHERE service_date IS NOT NULL;
+ALTER TABLE rent_charges DROP CONSTRAINT IF EXISTS rent_charges_tenant_id_period_year_period_month_key;
 
 -- "Give notice" doesn't change tenants.status — a tenant on notice is still
 -- 'active' (still occupying their bed, still billed rent) right up until the
@@ -121,6 +125,9 @@ CREATE TABLE IF NOT EXISTS payments (
   voided_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS request_id UUID;
+CREATE UNIQUE INDEX IF NOT EXISTS payments_request_id_key ON payments(request_id);
 
 CREATE TABLE IF NOT EXISTS expenses (
   id SERIAL PRIMARY KEY,

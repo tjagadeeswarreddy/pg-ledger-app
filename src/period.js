@@ -1,0 +1,28 @@
+const localDate = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
+});
+
+export function ledgerDate(now = new Date()) {
+  const parts = Object.fromEntries(localDate.formatToParts(now).map(({ type, value }) => [type, value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+export function reportMonth(value) {
+  const validYear = Number(value?.slice?.(0, 4));
+  const month = typeof value === "string" && /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(value) && validYear >= 1900 && validYear <= 9998
+    ? value : ledgerDate().slice(0, 7);
+  const first = new Date(`${month}-01T00:00:00Z`);
+  const offset = (count) => {
+    const date = new Date(first);
+    date.setUTCMonth(date.getUTCMonth() + count);
+    return date.toISOString().slice(0, 7);
+  };
+  return {
+    month,
+    start: `${month}-01`,
+    end: `${offset(1)}-01`,
+    previous: offset(-1),
+    next: offset(1),
+    label: first.toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" }),
+  };
+}

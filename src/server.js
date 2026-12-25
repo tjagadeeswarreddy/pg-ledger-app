@@ -3,6 +3,7 @@ import { URL } from "node:url";
 import { layout, loginPage } from "./render.js";
 import { login, logout, currentUser, parseCookies, hashPassword } from "./auth.js";
 import * as repo from "./repo.js";
+import { ledgerDate, reportMonth } from "./period.js";
 import { dashboardPage } from "./pages/dashboard.js";
 import { floorsPage } from "./pages/floors.js";
 import { tenantsListPage, tenantNewPage, tenantProfilePage, tenantEditPage } from "./pages/tenants.js";
@@ -40,6 +41,22 @@ function redirect(res, location, cookie) {
   res.end();
 }
 
+const formNotices = {
+  "payment-saved": { kind: "good", text: "Payment recorded. The outstanding amount has been updated." },
+  "payment-failed": { kind: "bad", text: "Payment was not saved. Check the charge, amount and receiving account, then try again." },
+  "payment-edit-failed": { kind: "bad", text: "Payment was not updated. Check the amount and receiving account, then try again." },
+  "charge-saved": { kind: "good", text: "Charge added." },
+  "charge-failed": { kind: "bad", text: "Charge was not added. Check the date, amount and any existing charge for this period." },
+  "phone-saved": { kind: "good", text: "Tenant phone number updated." },
+};
+
+function localRedirect(fallback, value, notice) {
+  const path = typeof value === "string" && /^\/(rent|tenants|expenses)(?:[/?]|$)/.test(value) ? value : fallback;
+  const destination = new URL(path, "http://pgledger.local");
+  if (notice) destination.searchParams.set("notice", notice);
+  return destination.pathname + destination.search;
+}
+
 // The session cookie gets a `Secure` attribute (browser refuses to ever send
 // it over plain HTTP) whenever the request itself arrived over HTTPS — either
 // directly (req.socket.encrypted, if this process is ever given a TLS cert
@@ -65,6 +82,8 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host}`);
     const path = url.pathname;
+    const notice = url.searchParams.get("notice");
+    const flash = Object.hasOwn(formNotices, notice) ? formNotices[notice] : undefined;
     const cookies = parseCookies(req);
     const user = await currentUser(cookies[COOKIE_NAME]);
 
@@ -100,7 +119,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/floors" && req.method === "GET") {
-      const body = await floorsPage();
+      const body = await floorsPage({ availability: url.searchParams.get("availability") });
       return sendHtml(res, 200, layout({ title: "Floors & Rooms", active: "/floors", user, body }));
     }
     if (path === "/floors" && req.method === "POST") {
@@ -181,7 +200,7 @@ const server = http.createServer(async (req, res) => {
       const floorId = url.searchParams.get("floorId");
       const roomId = url.searchParams.get("roomId");
       const search = url.searchParams.get("q") || "";
-      const body = await tenantsListPage({ status, floorId, roomId, search });
+      const body = await tenantsListPage({ status, floorId, roomId, search, billing: url.searchParams.get("billing") });
       return sendHtml(res, 200, layout({ title: "Tenants", active: "/tenants", user, body }));
     }
     if (path === "/tenants/new" && req.method === "GET") {
@@ -195,7 +214,7 @@ const server = http.createServer(async (req, res) => {
           roomId: form.roomId, bedNo: form.bedNo, fullName: form.fullName, phone: form.phone,
           emergencyName: form.emergencyName, emergencyPhone: form.emergencyPhone, emergencyRelation: form.emergencyRelation,
           occupation: form.occupation, idProofType: "Aadhaar", idProofNumber: form.idProofNumber,
-          joiningDate: form.joiningDate, monthlyRent: form.monthlyRent, depositAmount: form.depositAmount,
+          joiningDate: form.joiningDate, monthlyRent: form.monthlyRent, depositAmount: form.depositAmount, billingType: form.billingType,
           depositPaidDate: form.joiningDate, rentDueDay: form.rentDueDay,
         });
         return redirect(res, `/tenants/${t.id}`);
@@ -208,7 +227,22 @@ const server = http.createServer(async (req, res) => {
     if (tenantIdMatch && req.method === "GET") {
       const body = await tenantProfilePage(tenantIdMatch[1]);
       if (!body) { res.writeHead(404); return res.end("Not found"); }
-      return sendHtml(res, 200, layout({ title: "Tenant", active: "/tenants", user, body }));
+      return sendHtml(res, 200, layout({ title: "Tenant", active: "/tenants", user, body, flash }));
+    }
+    const phoneMatch = path.match(/^\/tenants\/(\d+)\/phone$/);
+    if (phoneMatch && req.method === "POST") {
+      const form = await parseForm(req);
+      const id = phoneMatch[1];
+      try {
+        const tenant = await repo.updateTenantPhone(id, form.phone);
+        if (!tenant) { res.writeHead(404); return res.end("Not found"); }
+        return redirect(res, `/tenants/${id}?notice=phone-saved`);
+      } catch (e) {
+        const body = await tenantProfilePage(id, { phoneInput: form.phone || "" });
+        if (!body) { res.writeHead(404); return res.end("Not found"); }
+        return sendHtml(res, 400, layout({ title: "Tenant", active: "/tenants", user, body,
+          flash: { kind: "bad", text: "The phone number was not saved. Try again." } }));
+      }
     }
     const vacateMatch = path.match(/^\/tenants\/(\d+)\/vacate$/);
     if (vacateMatch && req.method === "POST") {
@@ -315,7 +349,7 @@ const server = http.createServer(async (req, res) => {
           roomId: form.roomId, bedNo: form.bedNo, fullName: form.fullName, phone: form.phone,
           emergencyName: form.emergencyName, emergencyPhone: form.emergencyPhone, emergencyRelation: form.emergencyRelation,
           occupation: form.occupation, idProofType: "Aadhaar", idProofNumber: form.idProofNumber,
-          joiningDate: form.joiningDate, monthlyRent: form.monthlyRent, depositAmount: form.depositAmount,
+          joiningDate: form.joiningDate, monthlyRent: form.monthlyRent, depositAmount: form.depositAmount, billingType: form.billingType,
           rentDueDay: form.rentDueDay,
         });
         return redirect(res, `/tenants/${tenantEditMatch[1]}`);
@@ -338,45 +372,48 @@ const server = http.createServer(async (req, res) => {
         await repo.editPayment(editPayMatch[1], { amount: form.amount, accountId: form.accountId, mode: form.mode, reason: form.reason });
       } catch (e) {
         console.error("edit-payment:", e.message);
+        return redirect(res, localRedirect("/rent", form.redirectTo, "payment-edit-failed"));
       }
       return redirect(res, form.redirectTo || `/tenants/${form.tenantId}`);
     }
 
     if (path === "/rent" && req.method === "GET") {
-      const body = await rentPage({ year: url.searchParams.get("year"), month: url.searchParams.get("month"), floorId: url.searchParams.get("floorId") });
-      return sendHtml(res, 200, layout({ title: "Rent Collection", active: "/rent", user, body }));
+      const body = await rentPage({ year: url.searchParams.get("year"), month: url.searchParams.get("month"), floorId: url.searchParams.get("floorId"), billing: url.searchParams.get("billing") });
+      return sendHtml(res, 200, layout({ title: "Rent Collection", active: "/rent", user, body, flash }));
     }
     // The "Manage this due" page — Record payment / Edit amount / Waive all live
     // here now instead of as inline forms in the Rent Collection table row.
     const chargeDetailMatch = path.match(/^\/rent\/charge\/(\d+)$/);
     if (chargeDetailMatch && req.method === "GET") {
-      const body = await chargeDetailPage(chargeDetailMatch[1], { floorId: url.searchParams.get("floorId") });
+      const body = await chargeDetailPage(chargeDetailMatch[1], { floorId: url.searchParams.get("floorId"), billing: url.searchParams.get("billing") });
       if (!body) { res.writeHead(404); return res.end("Not found"); }
-      return sendHtml(res, 200, layout({ title: "Manage due", active: "/rent", user, body }));
+      return sendHtml(res, 200, layout({ title: "Manage due", active: "/rent", user, body, flash }));
     }
     const addDueMatch = path.match(/^\/rent\/tenant\/(\d+)\/add-due$/);
     if (addDueMatch && req.method === "POST") {
       const form = await parseForm(req);
       try {
-        await repo.addManualDue(addDueMatch[1], form.year, form.month);
+        const charge = await repo.addManualDue(addDueMatch[1], form.year, form.month, {
+          serviceDate: form.serviceDate, amount: form.amount,
+        });
+        const fallback = `/rent?year=${charge.period_year}&month=${charge.period_month}`;
+        return redirect(res, localRedirect(fallback, form.redirectTo, "charge-saved"));
       } catch (e) {
-        // A due already existing (someone double-clicked, or auto-generation beat us to
-        // it) isn't worth a hard error page — just fall through to the redirect, where
-        // the tenant will now show up in the normal charge list either way.
         console.error("add-due:", e.message);
+        return redirect(res, localRedirect("/rent", form.redirectTo, "charge-failed"));
       }
-      return redirect(res, form.redirectTo || `/rent?year=${form.year}&month=${form.month}`);
     }
     const payMatch = path.match(/^\/rent\/(\d+)\/pay$/);
     if (payMatch && req.method === "POST") {
       const form = await parseForm(req);
-      // Look the charge up directly by id for its tenant_id, rather than
-      // re-deriving it from a year/month charge list — simpler, and works
-      // regardless of whether the caller even has a year/month in hand (the
-      // tenant profile page's own "Record payment" popover doesn't).
-      const charge = await repo.getChargeDetail(payMatch[1]);
-      await repo.recordPayment({ rentChargeId: payMatch[1], tenantId: charge ? charge.tenant_id : null, accountId: form.accountId, amount: form.amount, mode: form.mode, payDate: new Date().toISOString().slice(0, 10) });
-      return redirect(res, form.redirectTo || `/rent?year=${form.year}&month=${form.month}`);
+      try {
+        await repo.recordPayment({ rentChargeId: payMatch[1], accountId: form.accountId,
+          amount: form.amount, mode: form.mode, payDate: ledgerDate(), requestId: form.requestId });
+        return redirect(res, localRedirect(`/rent/charge/${payMatch[1]}`, form.redirectTo, "payment-saved"));
+      } catch (e) {
+        console.error("record-payment:", e.message);
+        return redirect(res, localRedirect(`/rent/charge/${payMatch[1]}`, form.redirectTo, "payment-failed"));
+      }
     }
     const waiveMatch = path.match(/^\/rent\/(\d+)\/waive$/);
     if (waiveMatch && req.method === "POST") {
@@ -402,7 +439,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/accounts" && req.method === "GET") {
-      const body = await accountsPage();
+      const body = await accountsPage({ month: url.searchParams.get("month") });
       return sendHtml(res, 200, layout({ title: "Accounts", active: "/accounts", user, body }));
     }
     if (path === "/accounts" && req.method === "POST") {
@@ -447,22 +484,25 @@ const server = http.createServer(async (req, res) => {
     }
     const acctMatch = path.match(/^\/accounts\/(\d+)$/);
     if (acctMatch && req.method === "GET") {
-      const body = await accountDetailPage(acctMatch[1], { type: url.searchParams.get("type") });
+      const body = await accountDetailPage(acctMatch[1], { type: url.searchParams.get("type"), month: url.searchParams.get("month"), view: url.searchParams.get("view") });
       if (!body) { res.writeHead(404); return res.end("Not found"); }
       return sendHtml(res, 200, layout({ title: "Account", active: "/accounts", user, body }));
     }
 
     if (path === "/expenses" && req.method === "GET") {
-      const body = await expensesPage({ accountId: url.searchParams.get("accountId") });
+      const body = await expensesPage({ accountId: url.searchParams.get("accountId"), month: url.searchParams.get("month") });
       return sendHtml(res, 200, layout({ title: "Expenses", active: "/expenses", user, body }));
     }
     if (path === "/expenses" && req.method === "POST") {
       const form = await parseForm(req);
       try {
         await repo.createExpense({ accountId: form.accountId, category: form.category, amount: form.amount, expenseDate: form.expenseDate, note: form.note });
-        return redirect(res, "/expenses");
+        const period = reportMonth(form.expenseDate?.slice(0, 7));
+        const params = new URLSearchParams({ month: period.month });
+        if (/^\d+$/.test(form.filterAccountId || "")) params.set("accountId", form.filterAccountId);
+        return redirect(res, `/expenses?${params}`);
       } catch (e) {
-        const body = await expensesPage({ accountId: form.accountId });
+        const body = await expensesPage({ accountId: form.filterAccountId, month: form.reportMonth });
         return sendHtml(res, 200, layout({ title: "Expenses", active: "/expenses", user, body, flash: { kind: "bad", text: e.message } }));
       }
     }
@@ -472,16 +512,16 @@ const server = http.createServer(async (req, res) => {
       try {
         await repo.updateExpense(expEditMatch[1], { category: form.category, amount: form.amount, expenseDate: form.expenseDate, accountId: form.accountId, note: form.note });
       } catch (e) {
-        const body = await expensesPage({ accountId: url.searchParams.get("accountId") });
+        const body = await expensesPage({ accountId: url.searchParams.get("accountId"), month: url.searchParams.get("month") });
         return sendHtml(res, 200, layout({ title: "Expenses", active: "/expenses", user, body, flash: { kind: "bad", text: e.message } }));
       }
-      return redirect(res, form.redirectTo || "/expenses");
+      return redirect(res, localRedirect("/expenses", form.redirectTo));
     }
     const expDeleteMatch = path.match(/^\/expenses\/(\d+)\/delete$/);
     if (expDeleteMatch && req.method === "POST") {
       const form = await parseForm(req);
       await repo.deleteExpense(expDeleteMatch[1], form.reason || "Deleted by owner");
-      return redirect(res, form.redirectTo || "/expenses");
+      return redirect(res, localRedirect("/expenses", form.redirectTo));
     }
 
     // Adding/removing owner or staff logins. Deliberately no public sign-up

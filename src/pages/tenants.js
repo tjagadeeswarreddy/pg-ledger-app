@@ -1,5 +1,6 @@
-import { money, pill, escapeHtml, ordinal, voidPaymentCell, editPaymentCell, whatsappLink, icon, ICON } from "../render.js";
+import { money, pill, escapeHtml, ordinal, voidPaymentCell, editPaymentCell, whatsappLink, paymentRequestField, icon, ICON } from "../render.js";
 import * as repo from "../repo.js";
+import { ledgerDate } from "../period.js";
 import { query, hasValue } from "../db.js";
 
 // One place for the Active/Notice/Vacated pill logic — a tenant "on notice"
@@ -11,9 +12,9 @@ function tenantStatusPill(t) {
   return pill("Active", "good");
 }
 
-export async function tenantsListPage({ status = "active", floorId, roomId, search = "", sort = "name", dir = "asc" } = {}) {
+export async function tenantsListPage({ status = "active", floorId, roomId, search = "", billing, sort = "name", dir = "asc" } = {}) {
   const floors = await repo.listFloors();
-  let tenants = await repo.listTenants({ status, floorId, roomId, search });
+  let tenants = await repo.listTenants({ status, floorId, roomId, search, billing });
   const room = roomId ? await repo.getRoom(roomId) : null;
   const emptyRooms = await repo.getEmptyRooms();
 
@@ -78,7 +79,7 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
       payStatusClass = "bad";
       const days = daysOverdue || 0;
       displayPayStatus = `Overdue ${days}d`;
-    } else if (daysOverdue === 0) {
+    } else if (payStatus === "Due") {
       payStatusClass = "warn";
       displayPayStatus = "Due";
     } else if (daysOverdue !== undefined && daysOverdue < 0) {
@@ -93,7 +94,7 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
       </td>
       <td data-label="Room" class="hide-mobile">${escapeHtml(t.room_no)}-${t.bed_no}</td>
       <td data-label="Phone" class="hide-mobile">${escapeHtml(t.phone || "")}${whatsappLink(t.phone)}</td>
-      <td class="num" data-label="Rent">${money(t.monthly_rent)}</td>
+      <td class="num" data-label="Rent">${t.billing_type === "daily" ? "Daily" : money(t.monthly_rent)}</td>
       <td data-label="Payment" class="hide-mobile" ${payStatusClass ? `style="color:var(--${payStatusClass})"` : ""}>${payStatus}</td>
       <td data-label="Status">${tenantStatusPill(t)}</td>
       <td data-label="">${t.status === "vacated" ? `
@@ -135,7 +136,7 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
             color = "bad";
             const days = daysOverdue || 0;
             label = `Overdue ${days}d`;
-          } else if (daysOverdue === 0) {
+          } else if (status === "Due") {
             color = "warn";
             label = "Due";
           } else if (daysOverdue !== undefined && daysOverdue < 0) {
@@ -147,18 +148,21 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
         })()}${whatsappLink(t.phone)}${deleteBtn}</span>
         </div>
         <a href="/tenants/${t.id}" class="tcard-row2">
-          <span>${escapeHtml(t.room_no)}-${t.bed_no}</span>
-          <span class="mono">${money(t.monthly_rent)}</span>
+          <span>${escapeHtml(t.room_no)}-${t.bed_no}${t.phone ? ` · ${escapeHtml(t.phone)}` : ""}</span>
+          <span class="mono">${t.billing_type === "daily" ? "Daily" : money(t.monthly_rent)}</span>
         </a>
       </div>`;
   }).join("");
+
+  billing = billing === "daily" || billing === "monthly" ? billing : "";
+  const billingQS = billing ? `&billing=${billing}` : "";
 
   // Helper to create sortable header links
   function sortHeader(label, sortKey) {
     const isCurrent = sort === sortKey;
     const newDir = isCurrent && dir === "asc" ? "desc" : "asc";
     const arrow = isCurrent ? (dir === "asc" ? " ↑" : " ↓") : "";
-    const qs = `?status=${status}${floorId ? `&floorId=${floorId}` : ""}${roomId ? `&roomId=${roomId}` : ""}${search ? `&q=${encodeURIComponent(search)}` : ""}&sort=${sortKey}&dir=${newDir}`;
+    const qs = `?status=${status}${floorId ? `&floorId=${floorId}` : ""}${roomId ? `&roomId=${roomId}` : ""}${search ? `&q=${encodeURIComponent(search)}` : ""}${billingQS}&sort=${sortKey}&dir=${newDir}`;
     return `<a href="/tenants${qs}" style="text-decoration:none;color:inherit;display:flex;align-items:center;gap:4px;cursor:pointer;">${label}${arrow}</a>`;
   }
 
@@ -168,9 +172,9 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
   // silently throw away a search the owner already typed.
   const roomQS = roomId ? `&roomId=${roomId}` : "";
   const searchQS = search ? `&q=${encodeURIComponent(search)}` : "";
-  const floorQS = (floorId ? `&floorId=${floorId}` : "") + roomQS + searchQS;
-  const floorTabs = [`<a href="/tenants?status=${status}${roomQS}${searchQS}" class="${!floorId ? "active" : ""}">All floors</a>`]
-    .concat(floors.map((f) => `<a href="/tenants?status=${status}&floorId=${f.id}${roomQS}${searchQS}" class="${String(floorId) === String(f.id) ? "active" : ""}">${escapeHtml(f.name)}</a>`))
+  const floorQS = (floorId ? `&floorId=${floorId}` : "") + roomQS + searchQS + billingQS;
+  const floorTabs = [`<a href="/tenants?status=${status}${roomQS}${searchQS}${billingQS}" class="${!floorId ? "active" : ""}">All floors</a>`]
+    .concat(floors.map((f) => `<a href="/tenants?status=${status}&floorId=${f.id}${roomQS}${searchQS}${billingQS}" class="${String(floorId) === String(f.id) ? "active" : ""}">${escapeHtml(f.name)}</a>`))
     .join("");
 
   // Arrived here via a room click on Floors & Rooms — a small banner says so
@@ -185,15 +189,19 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
   // Plain GET form — no JavaScript needed, the browser's own navigation does
   // the filtering by reloading the page with ?q=. Hidden fields carry the
   // status/floor/room tabs already selected so searching doesn't reset them.
+  const billingTabs = [["", "All stays"], ["monthly", "Monthly"], ["daily", "Daily"]].map(([value, label]) =>
+    `<a href="/tenants?status=${status}${floorId ? `&floorId=${floorId}` : ""}${roomQS}${searchQS}${value ? `&billing=${value}` : ""}" class="${value === billing ? "active" : ""}">${label}</a>`
+  ).join("");
   const searchBar = `
     <form method="get" action="/tenants" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
       <input type="hidden" name="status" value="${status}">
       ${floorId ? `<input type="hidden" name="floorId" value="${floorId}">` : ""}
       ${roomId ? `<input type="hidden" name="roomId" value="${roomId}">` : ""}
+      ${billing ? `<input type="hidden" name="billing" value="${billing}">` : ""}
       <input type="search" name="q" value="${escapeHtml(search)}" placeholder="Search by name, phone, or room number…"
         style="flex:1;min-width:180px;max-width:320px;padding:8px 10px;border:1px solid var(--line);border-radius:7px;font-family:inherit;font-size:13.5px;color:var(--ink);background:var(--surface);">
       <button type="submit" class="btn small">Search</button>
-      ${search ? `<a class="btn small" href="/tenants?status=${status}${floorId ? `&floorId=${floorId}` : ""}${roomQS}">✕ Clear search</a>` : ""}
+      ${search ? `<a class="btn small" href="/tenants?status=${status}${floorId ? `&floorId=${floorId}` : ""}${roomQS}${billingQS}">✕ Clear search</a>` : ""}
     </form>`;
 
   return `
@@ -208,6 +216,7 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
       <a href="/tenants?status=all${floorQS}" class="${status === "all" ? "active" : ""}">All</a>
     </div>
     <div class="tabs">${floorTabs}</div>
+    <div class="tabs" aria-label="Stay type">${billingTabs}</div>
     ${roomBanner}
     ${searchBar}
     <div class="card" style="padding:6px 20px;">
@@ -247,7 +256,7 @@ export async function tenantNewPage() {
       </div>
       <div class="grid2">
         <label class="field"><span>Full name</span><input name="fullName" required></label>
-        <label class="field"><span>Phone</span><input name="phone"></label>
+        <label class="field"><span>Phone</span><input name="phone" type="tel" autocomplete="tel"></label>
       </div>
       <div class="grid2">
         <label class="field"><span>Occupation</span><input name="occupation"></label>
@@ -259,11 +268,14 @@ export async function tenantNewPage() {
         <label class="field"><span>Relation</span><input name="emergencyRelation" placeholder="Father, mother…"></label>
       </div>
       <div class="grid3">
-        <label class="field"><span>Joining date</span><input type="date" name="joiningDate" required value="${new Date().toISOString().slice(0, 10)}"></label>
+        <label class="field"><span>Joining date</span><input type="date" name="joiningDate" required value="${ledgerDate()}"></label>
         <label class="field"><span>Monthly rent</span><input type="number" name="monthlyRent" id="rentInput" required></label>
         <label class="field"><span>Deposit paid</span><input type="number" name="depositAmount" value="2000"></label>
       </div>
       <div class="grid3">
+        <label class="field"><span>Stay type</span><select name="billingType" id="billingType">
+          <option value="monthly">Monthly</option><option value="daily">Daily (manual charges)</option>
+        </select></label>
         <label class="field"><span>Rent due day of month</span><input type="number" name="rentDueDay" min="1" max="28" value="5" required></label>
       </div>
       <div class="hint" style="font-size:12.5px;color:var(--ink-faint);margin-top:-8px;">The month's due is added automatically once this day arrives. Pick 1–28 so it lands every month, including February.</div>
@@ -275,6 +287,18 @@ export async function tenantNewPage() {
       const roomSel = document.getElementById('roomSel');
       const bedSel = document.getElementById('bedSel');
       const rentInput = document.getElementById('rentInput');
+      const billingType = document.getElementById('billingType');
+      const dueDay = document.querySelector('input[name="rentDueDay"]');
+      function toggleMonthlyFields() {
+        const monthly = billingType.value === 'monthly';
+        rentInput.required = monthly;
+        rentInput.disabled = !monthly;
+        dueDay.disabled = !monthly;
+        rentInput.closest('label').hidden = !monthly;
+        dueDay.closest('label').hidden = !monthly;
+      }
+      billingType.addEventListener('change', toggleMonthlyFields);
+      toggleMonthlyFields();
       const tenantForm = document.getElementById('tenantForm');
       const formError = document.getElementById('formError');
       roomSel.addEventListener('change', () => {
@@ -343,7 +367,7 @@ export async function tenantEditPage(id) {
       </div>
       <div class="grid2">
         <label class="field"><span>Full name</span><input name="fullName" required value="${escapeHtml(t.full_name)}"></label>
-        <label class="field"><span>Phone</span><input name="phone" value="${escapeHtml(t.phone || "")}"></label>
+        <label class="field"><span>Phone</span><input name="phone" type="tel" autocomplete="tel" value="${escapeHtml(t.phone || "")}"></label>
       </div>
       <div class="grid2">
         <label class="field"><span>Occupation</span><input name="occupation" value="${escapeHtml(t.occupation || "")}"></label>
@@ -360,6 +384,9 @@ export async function tenantEditPage(id) {
         <label class="field"><span>Deposit paid</span><input type="number" name="depositAmount" value="${t.deposit_amount}"></label>
       </div>
       <div class="grid3">
+        <label class="field"><span>Stay type</span><select name="billingType" id="billingType">
+          <option value="monthly">Monthly</option><option value="daily" ${t.billing_type === "daily" ? "selected" : ""}>Daily (manual charges)</option>
+        </select></label>
         <label class="field"><span>Rent due day of month</span><input type="number" name="rentDueDay" min="1" max="28" required value="${t.rent_due_day || 5}"></label>
       </div>
       <div style="font-size:12.5px;color:var(--ink-faint);margin-top:-8px;">The month's due is added automatically once this day arrives. Pick 1–28 so it lands every month, including February.</div>
@@ -370,6 +397,18 @@ export async function tenantEditPage(id) {
       const roomSel = document.getElementById('roomSel');
       const bedSel = document.getElementById('bedSel');
       const rentInput = document.getElementById('rentInput');
+      const billingType = document.getElementById('billingType');
+      const dueDay = document.querySelector('input[name="rentDueDay"]');
+      function toggleMonthlyFields() {
+        const monthly = billingType.value === 'monthly';
+        rentInput.required = monthly;
+        rentInput.disabled = !monthly;
+        dueDay.disabled = !monthly;
+        rentInput.closest('label').hidden = !monthly;
+        dueDay.closest('label').hidden = !monthly;
+      }
+      billingType.addEventListener('change', toggleMonthlyFields);
+      toggleMonthlyFields();
       const currentBed = ${Number(t.bed_no)};
 
       function populateBeds(autofillRent) {
@@ -401,7 +440,7 @@ export async function tenantEditPage(id) {
   `;
 }
 
-export async function tenantProfilePage(id) {
+export async function tenantProfilePage(id, { phoneInput } = {}) {
   const t = await repo.getTenant(id);
   if (!t) return null;
   const charges = await repo.listChargesForTenant(id);
@@ -441,7 +480,8 @@ export async function tenantProfilePage(id) {
           <label for="${payCb}" class="icon-btn ghost" title="Record a payment">${icon(ICON.pay, 13)}</label>
           <form method="post" action="/rent/${c.id}/pay" class="ie-form popover">
             <input type="hidden" name="redirectTo" value="${redirectTo}">
-            <label class="field"><span>Amount</span><input type="number" name="amount" value="${outstanding || exp}" required></label>
+            ${paymentRequestField()}
+            <label class="field"><span>Amount</span><input type="number" name="amount" min="1" step="1" value="${outstanding || exp}" required></label>
             <label class="field"><span>Account</span><select name="accountId">${acctOptions}</select></label>
             <label class="field"><span>Mode</span><select name="mode">${modeOptions}</select></label>
             <div class="popover-actions">
@@ -480,7 +520,7 @@ export async function tenantProfilePage(id) {
 
     return `
     <tr>
-      <td data-label="Month">${c.period_year}-${String(c.period_month).padStart(2, "0")}</td>
+      <td data-label="Period">${c.service_date || `${c.period_year}-${String(c.period_month).padStart(2, "0")}`}</td>
       <td class="num" data-label="Expected">${money(exp)}${adjusted ? `<div style="font-size:11px;color:var(--ink-faint);margin-top:2px;" title="${escapeHtml(c.adjusted_reason || "")}">was ${money(c.original_amount)}</div>` : ""}</td>
       <td class="num" data-label="Outstanding" style="color:${outstanding > 0 ? "var(--bad)" : "var(--ink-faint)"};">${money(outstanding)}</td>
       <td data-label="Status">${statusPill}</td>
@@ -491,14 +531,20 @@ export async function tenantProfilePage(id) {
   const now = new Date();
   const monthOptions = Array.from({ length: 12 }, (_, i) => i + 1)
     .map((m) => `<option value="${m}" ${m === now.getMonth() + 1 ? "selected" : ""}>${new Date(2000, m - 1, 1).toLocaleDateString("en-IN", { month: "long" })}</option>`).join("");
-  const addDueForm = t.status === "active" ? `
+  const daily = t.billing_type === "daily";
+  const addDueForm = t.status === "active" || daily ? `
     <details style="margin-bottom:10px;">
-      <summary class="btn small" style="display:inline-flex;cursor:pointer;">+ Add due</summary>
+      <summary class="btn small" style="display:inline-flex;cursor:pointer;">${daily ? "+ Add short-stay charge" : "+ Add due"}</summary>
       <form method="post" action="/rent/tenant/${t.id}/add-due" style="display:flex;gap:8px;margin-top:10px;align-items:flex-end;flex-wrap:wrap;">
         <input type="hidden" name="redirectTo" value="${redirectTo}">
-        <label class="field"><span>Month</span><select name="month">${monthOptions}</select></label>
-        <label class="field"><span>Year</span><input type="number" name="year" value="${now.getFullYear()}" style="width:90px;"></label>
-        <button type="submit" class="btn small primary">Add due</button>
+        ${daily ? `
+          <label class="field"><span>Charge date</span><input type="date" name="serviceDate" min="${t.joining_date}" ${t.vacate_date ? `max="${t.vacate_date}"` : ""} value="${t.vacate_date || ledgerDate()}" required></label>
+          <label class="field"><span>Amount</span><input type="number" name="amount" min="1" step="1" required></label>
+        ` : `
+          <label class="field"><span>Month</span><select name="month">${monthOptions}</select></label>
+          <label class="field"><span>Year</span><input type="number" name="year" value="${now.getFullYear()}" style="width:90px;"></label>
+        `}
+        <button type="submit" class="btn small primary">${daily ? "Add charge" : "Add due"}</button>
       </form>
     </details>` : "";
 
@@ -577,7 +623,16 @@ export async function tenantProfilePage(id) {
       <div class="card" style="flex:1;padding:18px 20px;">
         <h2>Details</h2>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:13.5px;">
-          <div><span class="lbl">Phone</span><br>${escapeHtml(t.phone || "—")}${whatsappLink(t.phone)}</div>
+          <div><span class="lbl">Phone</span><br>${escapeHtml(t.phone || "—")}${whatsappLink(t.phone)}
+            <details ${phoneInput !== undefined ? "open" : ""} style="margin-top:4px;">
+              <summary class="btn small">Edit phone</summary>
+              <form method="post" action="/tenants/${t.id}/phone" class="phone-edit-form">
+                <label class="field"><span>Phone number</span><input name="phone" type="tel" autocomplete="tel" value="${escapeHtml(phoneInput ?? t.phone ?? "")}"></label>
+                <button type="submit" class="btn small primary">Save phone</button>
+              </form>
+            </details>
+          </div>
+          <div><span class="lbl">Stay type</span><br>${daily ? "Daily · manual charges" : "Monthly"}</div>
           <div><span class="lbl">Occupation</span><br>${escapeHtml(t.occupation || "—")}</div>
           <div><span class="lbl">ID proof</span><br>${escapeHtml(t.id_proof_type || "")} ${escapeHtml(t.id_proof_number || "—")}</div>
           <div><span class="lbl">Emergency contact</span><br>${escapeHtml(t.emergency_name || "—")} (${escapeHtml(t.emergency_relation || "—")}) · ${escapeHtml(t.emergency_phone || "—")}</div>
@@ -630,7 +685,7 @@ export async function tenantProfilePage(id) {
       <div class="card" style="flex:1;padding:18px 20px;">
         <h2>Rent charge history</h2>
         ${addDueForm}
-        <table class="responsive"><thead><tr><th>Month</th><th class="num">Expected</th><th class="num">Outstanding</th><th>Status</th><th></th></tr></thead><tbody>${chargeRows || `<tr><td colspan="5" style="color:var(--ink-faint);">No charges yet.</td></tr>`}</tbody></table>
+        <table class="responsive"><thead><tr><th>Period</th><th class="num">Expected</th><th class="num">Outstanding</th><th>Status</th><th></th></tr></thead><tbody>${chargeRows || `<tr><td colspan="5" style="color:var(--ink-faint);">No charges yet.</td></tr>`}</tbody></table>
       </div>
       <div class="card" style="flex:1;padding:18px 20px;">
         <h2>Payments</h2>

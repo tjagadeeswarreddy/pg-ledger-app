@@ -1,22 +1,26 @@
-import { money, escapeHtml, icon, ICON } from "../render.js";
+import { money, escapeHtml, icon, ICON, monthFilter } from "../render.js";
 import * as repo from "../repo.js";
+import { ledgerDate, reportMonth } from "../period.js";
 
-export async function expensesPage({ accountId } = {}) {
-  const expenses = await repo.listExpenses({ accountId });
-  const accounts = await repo.listAccountsWithBalance();
-
-  const accountOptions = accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("");
-  const redirectTo = `/expenses${accountId ? `?accountId=${accountId}` : ""}`;
+export async function expensesPage({ accountId, month } = {}) {
+  const period = reportMonth(month);
+  const accounts = await repo.listAllAccounts();
+  const selected = accounts.find((a) => String(a.id) === String(accountId));
+  const expenses = await repo.listExpenses({ accountId: selected?.id, period });
+  const activeAccounts = accounts.filter((a) => a.is_active === "t" || a.is_active === true);
+  const accountOptions = activeAccounts.map((a) => `<option value="${a.id}" ${a.id === selected?.id ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("");
+  const href = (id) => `/expenses?month=${period.month}${id ? `&accountId=${id}` : ""}`;
+  const redirectTo = escapeHtml(href(selected?.id));
 
   const rows = expenses.map((e) => {
     const cb = `exp-edit-${e.id}`;
-    const acctOptionsForRow = accounts.map((a) => `<option value="${a.id}" ${Number(a.id) === Number(e.account_id) ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("");
+    const acctOptionsForRow = accounts.filter((a) => a.id === e.account_id || activeAccounts.includes(a)).map((a) => `<option value="${a.id}" ${Number(a.id) === Number(e.account_id) ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("");
     return `
     <tr>
       <td data-label="Date">${e.expense_date}</td>
       <td data-label="Category">${escapeHtml(e.category)}</td>
       <td class="num" data-label="Amount">${money(e.amount)}</td>
-      <td data-label="Account"><a href="/expenses?accountId=${e.account_id}">${escapeHtml(e.account_name)}</a></td>
+      <td data-label="Account"><a href="${escapeHtml(href(e.account_id))}">${escapeHtml(e.account_name)}</a></td>
       <td data-label="Note">${escapeHtml(e.note || "")}</td>
       <td data-label="">
         <div class="inline-edit">
@@ -53,10 +57,10 @@ export async function expensesPage({ accountId } = {}) {
   // selection highlighted. Filtering doesn't change the "+ Log an expense"
   // form — a new expense can still be logged against any account regardless
   // of which one you're currently filtered to.
-  const acctTabs = [`<a href="/expenses" class="${!accountId ? "active" : ""}">All accounts</a>`]
-    .concat(accounts.map((a) => `<a href="/expenses?accountId=${a.id}" class="${String(accountId) === String(a.id) ? "active" : ""}">${escapeHtml(a.name)}</a>`))
+  const acctTabs = [`<a href="${href()}" class="${!selected ? "active" : ""}">All accounts</a>`]
+    .concat(accounts.map((a) => `<a href="${escapeHtml(href(a.id))}" class="${selected?.id === a.id ? "active" : ""}">${escapeHtml(a.name)}</a>`))
     .join("");
-  const filteredAccountName = accountId ? accounts.find((a) => String(a.id) === String(accountId))?.name : null;
+  const filteredAccountName = selected?.name;
 
   return `
     <div class="toolbar">
@@ -64,7 +68,9 @@ export async function expensesPage({ accountId } = {}) {
       <details>
         <summary class="btn primary" style="display:inline-flex;cursor:pointer;">+ Log an expense</summary>
         <form method="post" action="/expenses" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:flex-end;">
-          <label class="field"><span>Date</span><input type="date" name="expenseDate" value="${new Date().toISOString().slice(0, 10)}" required></label>
+          <input type="hidden" name="filterAccountId" value="${selected?.id || ""}">
+          <input type="hidden" name="reportMonth" value="${period.month}">
+          <label class="field"><span>Date</span><input type="date" name="expenseDate" value="${ledgerDate()}" required></label>
           <label class="field"><span>Category</span><input name="category" placeholder="Electricity, WiFi, salary…" required style="width:180px;"></label>
           <label class="field"><span>Amount</span><input type="number" name="amount" required style="width:120px;"></label>
           <label class="field"><span>Paid from</span><select name="accountId">${accountOptions}</select></label>
@@ -73,11 +79,12 @@ export async function expensesPage({ accountId } = {}) {
         </form>
       </details>
     </div>
+    ${monthFilter("/expenses", period, { accountId: selected?.id })}
     <div class="tabs">${acctTabs}</div>
     <div class="card" style="padding:6px 20px;">
       <table class="responsive">
         <thead><tr><th>Date</th><th>Category</th><th class="num">Amount</th><th>Account</th><th>Note</th><th></th></tr></thead>
-        <tbody>${rows || `<tr><td colspan="6" style="color:var(--ink-faint);padding:14px 0;">No expenses${filteredAccountName ? ` from ${escapeHtml(filteredAccountName)}` : ""} yet.</td></tr>`}</tbody>
+        <tbody>${rows || `<tr><td colspan="6" style="color:var(--ink-faint);padding:14px 0;">No expenses${filteredAccountName ? ` from ${escapeHtml(filteredAccountName)}` : ""} in ${period.label}.</td></tr>`}</tbody>
         ${expenses.length ? `<tfoot><tr style="font-weight:700;"><td colspan="2" data-label="">Total</td><td class="num" data-label="Total">${money(total)}</td><td colspan="3" data-label=""></td></tr></tfoot>` : ""}
       </table>
     </div>

@@ -301,6 +301,11 @@ async function login(page) {
   check("Saving after changing the room selection preserves the stored deposit", await savedDeposit.innerText() === "₹2,750");
   const waHref = await page.locator('a.icon-btn.wa').first().getAttribute("href");
   check("Tenant profile phone shows a WhatsApp icon linking to wa.me/91<number>", waHref === "https://wa.me/919999900000", waHref);
+  await detailsCard.locator("summary", { hasText: "Edit phone" }).click();
+  await detailsCard.getByLabel("Phone number").fill("09000000009");
+  await detailsCard.getByRole("button", { name: "Save phone" }).click();
+  check("Updating just the phone saves a leading zero and preserves the deposit",
+    (await detailsCard.innerText()).includes("09000000009") && await savedDeposit.innerText() === "₹2,750");
 
   // 6b2. Quick inline edit of Monthly rent from the Details card (a lighter-weight
   // sibling to the full Edit Tenant form) — only future auto-generated charges
@@ -543,12 +548,12 @@ async function login(page) {
   }
   check("Desktop: tenant profile has no horizontal overflow", await noHOverflow(page));
 
-  // 15. Due-date gating: a "Not due yet this month" section exists with a working "Add due now"
+  // 15. Due-date gating: a "Monthly tenants without a charge" section exists with a working "Add due now"
   await page.goto(`${BASE}/rent?year=2026&month=9`);
   await page.waitForLoadState("networkidle");
-  const notDueSection = page.locator("text=Not due yet this month");
+  const notDueSection = page.locator("text=Monthly tenants without a charge");
   const hasNotDueSection = await notDueSection.count() > 0;
-  check("Rent Collection shows a 'Not due yet this month' section for tenants whose due day hasn't arrived", hasNotDueSection);
+  check("Rent Collection shows a 'Monthly tenants without a charge' section for tenants whose due day hasn't arrived", hasNotDueSection);
   if (hasNotDueSection) {
     const notDueTable = page.locator(".card table").nth(1);
     const notDueRow = notDueTable.locator("tbody tr").first();
@@ -572,14 +577,21 @@ async function login(page) {
   // Income-by-account summary table (mirrors the owner's spreadsheet's Accounts
   // table: each account's total income, plus a grand Total row) sits above the
   // account cards, and is separate from the per-account balance shown on a card.
-  const incomeCard = page.locator('.card', { has: page.locator('h2', { hasText: "Income by account" }) });
-  check("Accounts page shows an Income by account summary table", await incomeCard.count() === 1);
+  const incomeCard = page.locator('.card', { has: page.locator('h2', { hasText: "Income and expenses by account" }) });
+  check("Accounts page shows a monthly income and expenses summary", await incomeCard.count() === 1);
   check("Income by account table has a Total row summing every account's income", (await incomeCard.locator('tfoot').innerText()).includes("Total"));
   const incomeRowCount = await incomeCard.locator('tbody tr').count();
   const acctCardCount = await page.locator('.card .acct-name').count();
   check("Income by account table lists every account (same count as the cards below)", incomeRowCount === acctCardCount, `income rows=${incomeRowCount} cards=${acctCardCount}`);
 
-  await page.locator("a:has-text('view transactions')").first().click();
+  const originalAccountMonth = await page.locator('input[name="month"]').inputValue();
+  await page.getByRole("link", { name: "Previous month" }).click();
+  const previousAccountMonth = await page.locator('input[name="month"]').inputValue();
+  check("Accounts can browse a prior month", previousAccountMonth < originalAccountMonth);
+  await page.getByRole("link", { name: "Next month" }).click();
+  check("Accounts can return to the current month", await page.locator('input[name="month"]').inputValue() === originalAccountMonth);
+
+  await page.getByRole("link", { name: "View ledger" }).first().click();
   await page.waitForLoadState("networkidle");
   await shot(page, "19-account-detail.png");
   check("Account detail/ledger page loads", (await page.content()).includes("Credit") || (await page.content()).includes("Debit"));
@@ -669,6 +681,10 @@ async function login(page) {
   const filteredExpenseRows = await page.locator("table.responsive tbody tr").allInnerTexts();
   check(`Filtered expenses list only shows ${newExpenseAccountName} expenses`, filteredExpenseRows.length > 0 && filteredExpenseRows.every((t) => t.includes(newExpenseAccountName)), filteredExpenseRows.join(" | "));
   check("Filtered account tab is marked active", (await page.locator(".tabs a.active", { hasText: newExpenseAccountName }).count()) === 1);
+  await page.getByRole("link", { name: "Previous month" }).click();
+  check("Previous month keeps the account filter and excludes this month's new expense",
+    page.url().includes("accountId=") && await newExpenseRow.count() === 0);
+  await page.getByRole("link", { name: "Next month" }).click();
   await page.locator(".tabs a", { hasText: "All accounts" }).click();
   await page.waitForLoadState("networkidle");
   check("'All accounts' clears the filter and still shows the new expense", !page.url().includes("accountId") && (await page.locator("table.responsive tbody tr", { hasText: "E2E Test Expense" }).count()) === 1);

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 export function escapeHtml(s) {
   if (s === null || s === undefined) return "";
   return String(s)
@@ -139,6 +141,23 @@ export function waLink(phone) {
   return `https://wa.me/${digits.length === 10 ? "91" + digits : digits}`;
 }
 
+export function paymentRequestField() {
+  return `<input type="hidden" name="requestId" value="${randomUUID()}">`;
+}
+
+export function monthFilter(path, period, filters = {}) {
+  const params = Object.entries(filters).filter(([, value]) => value != null && value !== "");
+  const href = (month) => `${path}?${new URLSearchParams([...params, ["month", month]])}`;
+  return `
+    <form method="get" action="${path}" class="month-filter" aria-label="Filter by month">
+      ${params.map(([key, value]) => `<input type="hidden" name="${key}" value="${escapeHtml(String(value))}">`).join("")}
+      <a class="btn small" href="${escapeHtml(href(period.previous))}" aria-label="Previous month">← Prev</a>
+      <label class="field"><span>Month</span><input type="month" name="month" value="${period.month}" placeholder="YYYY-MM" required></label>
+      <button class="btn small" type="submit">View month</button>
+      <a class="btn small" href="${escapeHtml(href(period.next))}" aria-label="Next month">Next →</a>
+    </form>`;
+}
+
 const WHATSAPP_ICON_PATH = '<path d="M20.5 11.5c0 4.7-3.8 8.5-8.5 8.5-1.5 0-2.9-.4-4.1-1.1L3 20l1.2-4.7A8.5 8.5 0 1 1 20.5 11.5Z"/><path d="M8.5 9c.2-.5.4-.7.9-.7h.6c.3 0 .5.1.6.4.2.5.6 1.5.7 1.7.1.2.1.4 0 .6-.1.2-.2.3-.4.5-.2.2-.3.3-.1.6.3.5 1 1.4 1.9 2.1 1.1.9 2 1.2 2.4 1.4.3.1.5.1.7-.1.2-.2.6-.7.8-1 .2-.2.4-.2.6-.1l1.5.7c.2.1.4.2.4.4.1.4 0 1-.3 1.5-.4.6-1.4 1-2.1 1-.6 0-2-.2-3.9-1.7-2.2-1.8-2.9-3.7-3-4.2-.1-.3-.5-1.1-.5-1.7 0-.5.2-.9.4-1.1Z"/>';
 
 // A small green WhatsApp icon next to a phone number — opens a wa.me chat
@@ -239,7 +258,7 @@ export function layout({ title, active, user, body, flash }) {
     </div>
   </div>
   <div class="main">
-    ${flash ? `<div class="flash ${flash.kind || "good"}">${escapeHtml(flash.text)}</div>` : ""}
+    ${flash ? `<div class="flash ${flash.kind || "good"}" role="${flash.kind === "bad" ? "alert" : "status"}">${escapeHtml(flash.text)}</div>` : ""}
     ${body}
   </div>
 </div>
@@ -359,11 +378,18 @@ export const BASE_CSS = `
   .field textarea { resize:vertical; }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
   .grid3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:14px; }
-  .grid4 { display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:14px; }
+  .grid4 { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:14px; }
+  .dashboard-kpis .mono { font-size:clamp(17px, 5vw, 23px); overflow-wrap:anywhere; }
   .stack-row { display:flex; gap:18px; align-items:flex-start; }
   .flash { padding:10px 14px; border-radius:8px; margin-bottom:16px; font-size:13px; font-weight:600; }
   .flash.good { background:var(--good-tint); color:var(--good); }
   .flash.bad { background:var(--bad-tint); color:var(--bad); }
+  .month-filter { display:flex; flex-wrap:wrap; align-items:flex-end; gap:8px; margin-bottom:14px; }
+  .month-filter input { max-width:100%; }
+  .phone-edit-form { display:flex; align-items:flex-end; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  .property-capacity { display:flex; flex-wrap:wrap; gap:8px 18px; padding:12px 16px; margin-bottom:14px; }
+  .property-capacity span { color:var(--ink-soft); }
+  .field[hidden] { display:none; }
   h1 { font-size:21px; font-weight:700; margin:0; }
   h2 { font-size:15px; font-weight:600; margin:0 0 12px; }
   .toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:22px; }
@@ -455,6 +481,9 @@ export const BASE_CSS = `
   /* ---- Responsive tables: data-label + display:block turns rows into stacked
      cards on narrow screens, no JavaScript involved. ---- */
   @media (max-width: 700px) {
+    .month-filter { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); }
+    .month-filter > label { grid-column:1 / -1; grid-row:1; }
+    .month-filter > .btn { justify-content:center; }
     table.responsive thead { display:none; }
     table.responsive, table.responsive tbody, table.responsive tfoot, table.responsive tr, table.responsive td { display:block; width:100%; }
     table.responsive tr { border:1px solid var(--line); border-radius:8px; margin:10px 0; }
@@ -470,6 +499,15 @@ export const BASE_CSS = `
     table.responsive .card-id { display:block; font-size:15.5px; }
     table.responsive .card-id-sub { display:block; }
     table.responsive td .barbg { flex:1; min-width:90px; margin-left:14px; }
+    table.responsive.room-table tbody tr:has(td.card-id-cell) {
+      display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding:8px 10px; gap:6px 12px;
+    }
+    table.responsive.room-table tbody tr:has(td.card-id-cell) td {
+      border:none; padding:2px 0; min-width:0; gap:4px; flex-wrap:wrap;
+    }
+    table.responsive.room-table .card-id-cell { grid-column:1 / -1; }
+    table.responsive.room-table td[data-label="Availability"]::before { content:none; }
+    table.responsive.room-table td:last-child { justify-content:flex-end; }
     /* Bigger tap targets once we're on a touch-sized viewport — 26px icon
        buttons are fine for a mouse pointer but tight for a fingertip. */
     .icon-btn { width:32px; height:32px; }
@@ -563,7 +601,7 @@ export const BASE_CSS = `
     .drawer-overlay { display:block; }
     .drawer-panel { display:flex; }
     .grid2, .grid3 { grid-template-columns: 1fr; }
-    .grid4 { grid-template-columns: repeat(2, 1fr); }
+    .grid4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .stack-row { flex-direction:column; }
     .stack-row > * { width:100%; }
 
@@ -578,6 +616,6 @@ export const BASE_CSS = `
     .tabs a { flex-shrink:0; }
   }
   @media (min-width: 861px) and (max-width: 1080px) {
-    .grid3, .grid4 { grid-template-columns: repeat(2, 1fr); }
+    .grid3, .grid4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 `;
