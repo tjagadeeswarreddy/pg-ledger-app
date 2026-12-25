@@ -1,14 +1,17 @@
 import http from "node:http";
 import { URL } from "node:url";
 import { layout, loginPage } from "./render.js";
-import { login, logout, currentUser, parseCookies, hashPassword } from "./auth.js";
+import { login, logout, currentUser, parseCookies, hashPassword, rememberedSessionSeconds } from "./auth.js";
 import * as repo from "./repo.js";
+import { ledgerDate, reportMonth } from "./period.js";
+import { spendingFilter } from "./spending.js";
 import { dashboardPage } from "./pages/dashboard.js";
 import { floorsPage } from "./pages/floors.js";
 import { tenantsListPage, tenantNewPage, tenantProfilePage, tenantEditPage } from "./pages/tenants.js";
 import { rentPage, chargeDetailPage } from "./pages/rent.js";
 import { accountsPage, accountDetailPage } from "./pages/accounts.js";
 import { expensesPage } from "./pages/expenses.js";
+import { complaintsPage } from "./pages/complaints.js";
 import { usersPage } from "./pages/users.js";
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -29,15 +32,69 @@ async function parseForm(req) {
 }
 
 function sendHtml(res, status, html) {
-  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
+  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
   res.end(html);
 }
 
 function redirect(res, location, cookie) {
-  const headers = { Location: location };
+  const headers = { Location: location, "Cache-Control": "no-store" };
   if (cookie) headers["Set-Cookie"] = cookie;
   res.writeHead(302, headers);
   res.end();
+}
+
+const formNotices = {
+  "payment-saved": { kind: "good", text: "Payment recorded. The outstanding amount has been updated." },
+  "payment-reversed": { kind: "good", text: "Payment reversed. The outstanding amount has been recalculated." },
+  "payment-reversal-unavailable": { kind: "bad", text: "No payment was reversed. The selected receipt may have changed." },
+  "payment-failed": { kind: "bad", text: "Payment was not saved. Check the outstanding balance, amount and receiving account, then try again." },
+  "payment-edit-failed": { kind: "bad", text: "Payment was not updated. Check the amount and receiving account, then try again." },
+  "charge-saved": { kind: "good", text: "Charge added." },
+  "charge-failed": { kind: "bad", text: "Charge was not added. Check the date, amount and any existing charge for this period." },
+  "phone-saved": { kind: "good", text: "Tenant phone number updated." },
+  "complaint-saved": { kind: "good", text: "Complaint saved." },
+  "complaint-status-updated": { kind: "good", text: "Complaint status updated." },
+  "complaint-unavailable": { kind: "bad", text: "This complaint could not be found." },
+};
+
+function isDatabaseId(value) {
+  return /^[1-9]\d*$/.test(value) && Number(value) <= 2147483647;
+}
+
+function monthlyReportFilters(searchParams) {
+  return { month: searchParams.get("month"), accountId: searchParams.get("accountId"), spending: searchParams.get("spending") };
+}
+
+function expenseReportPath({ expenseDate, accountId, spendingType }) {
+  const params = new URLSearchParams({ month: reportMonth(expenseDate?.slice(0, 7)).month });
+  if (isDatabaseId(accountId)) params.set("accountId", accountId);
+  if (spendingFilter(spendingType)) params.set("spending", spendingType);
+  return `/expenses?${params}`;
+}
+
+async function sendComplaints(res, user, { status = 200, draft, flash } = {}) {
+  const body = await complaintsPage(draft);
+  return sendHtml(res, status, layout({ title: "Complaints", active: "/complaints", user, body, flash }));
+}
+
+function localRedirect(fallback, value, notice) {
+  const path = typeof value === "string" && /^\/(rent|tenants|expenses)(?:[/?]|$)/.test(value) ? value : fallback;
+  const destination = new URL(path, "http://pgledger.local");
+  if (notice) destination.searchParams.set("notice", notice);
+  return destination.pathname + destination.search;
+}
+
+function tenantListFilters(params, defaultStatus = "active") {
+  return {
+    status: params.get("status") || defaultStatus,
+    floorId: params.get("floorId"),
+    roomId: params.get("roomId"),
+    search: params.get("q") || "",
+    billing: params.get("billing"),
+    checkout: params.get("checkout"),
+    sort: params.get("sort"),
+    dir: params.get("dir"),
+  };
 }
 
 // The session cookie gets a `Secure` attribute (browser refuses to ever send
@@ -53,9 +110,9 @@ function redirect(res, location, cookie) {
 function isHttps(req) {
   return (req.socket && req.socket.encrypted === true) || String(req.headers["x-forwarded-proto"] || "").toLowerCase() === "https";
 }
-function setSessionCookie(token, req) {
-  const maxAge = 60 * 60 * 24 * 30;
-  return `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${isHttps(req) ? "; Secure" : ""}`;
+function setSessionCookie(token, req, remember) {
+  const maxAge = remember ? `; Max-Age=${rememberedSessionSeconds}` : "";
+  return `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax${maxAge}${isHttps(req) ? "; Secure" : ""}`;
 }
 function clearSessionCookie(req) {
   return `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps(req) ? "; Secure" : ""}`;
@@ -65,6 +122,8 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host}`);
     const path = url.pathname;
+    const notice = url.searchParams.get("notice");
+    const flash = Object.hasOwn(formNotices, notice) ? formNotices[notice] : undefined;
     const cookies = parseCookies(req);
     const user = await currentUser(cookies[COOKIE_NAME]);
 
@@ -76,9 +135,10 @@ const server = http.createServer(async (req, res) => {
     if (path === "/login" && req.method === "POST") {
       const form = await parseForm(req);
       try {
-        const result = await login(form.email || "", form.password || "");
+        const remember = form.remember === "on";
+        const result = await login(form.email || "", form.password || "", remember);
         if (!result) return sendHtml(res, 401, loginPage({ error: "Incorrect email or password." }));
-        return redirect(res, "/dashboard", setSessionCookie(result.token, req));
+        return redirect(res, "/dashboard", setSessionCookie(result.token, req, remember));
       } catch (e) {
         // login() throws only for the rate-limit lockout — everything else
         // (wrong password, unknown email) is a plain `null` handled above.
@@ -100,7 +160,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/floors" && req.method === "GET") {
-      const body = await floorsPage();
+      const body = await floorsPage({ availability: url.searchParams.get("availability") });
       return sendHtml(res, 200, layout({ title: "Floors & Rooms", active: "/floors", user, body }));
     }
     if (path === "/floors" && req.method === "POST") {
@@ -177,11 +237,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/tenants" && req.method === "GET") {
-      const status = url.searchParams.get("status") || "active";
-      const floorId = url.searchParams.get("floorId");
-      const roomId = url.searchParams.get("roomId");
-      const search = url.searchParams.get("q") || "";
-      const body = await tenantsListPage({ status, floorId, roomId, search });
+      const body = await tenantsListPage(tenantListFilters(url.searchParams));
       return sendHtml(res, 200, layout({ title: "Tenants", active: "/tenants", user, body }));
     }
     if (path === "/tenants/new" && req.method === "GET") {
@@ -195,8 +251,8 @@ const server = http.createServer(async (req, res) => {
           roomId: form.roomId, bedNo: form.bedNo, fullName: form.fullName, phone: form.phone,
           emergencyName: form.emergencyName, emergencyPhone: form.emergencyPhone, emergencyRelation: form.emergencyRelation,
           occupation: form.occupation, idProofType: "Aadhaar", idProofNumber: form.idProofNumber,
-          joiningDate: form.joiningDate, monthlyRent: form.monthlyRent, depositAmount: form.depositAmount,
-          depositPaidDate: form.joiningDate, rentDueDay: form.rentDueDay,
+          joiningDate: form.joiningDate, monthlyRent: form.monthlyRent, depositAmount: form.depositAmount, billingType: form.billingType,
+          trackDeposit: true, rentDueDay: form.rentDueDay,
         });
         return redirect(res, `/tenants/${t.id}`);
       } catch (e) {
@@ -208,21 +264,37 @@ const server = http.createServer(async (req, res) => {
     if (tenantIdMatch && req.method === "GET") {
       const body = await tenantProfilePage(tenantIdMatch[1]);
       if (!body) { res.writeHead(404); return res.end("Not found"); }
-      return sendHtml(res, 200, layout({ title: "Tenant", active: "/tenants", user, body }));
+      return sendHtml(res, 200, layout({ title: "Tenant", active: "/tenants", user, body, flash }));
+    }
+    const phoneMatch = path.match(/^\/tenants\/(\d+)\/phone$/);
+    if (phoneMatch && req.method === "POST") {
+      const form = await parseForm(req);
+      const id = phoneMatch[1];
+      try {
+        const tenant = await repo.updateTenantPhone(id, form.phone);
+        if (!tenant) { res.writeHead(404); return res.end("Not found"); }
+        return redirect(res, `/tenants/${id}?notice=phone-saved`);
+      } catch (e) {
+        const body = await tenantProfilePage(id, { phoneInput: form.phone || "" });
+        if (!body) { res.writeHead(404); return res.end("Not found"); }
+        return sendHtml(res, 400, layout({ title: "Tenant", active: "/tenants", user, body,
+          flash: { kind: "bad", text: "The phone number was not saved. Try again." } }));
+      }
     }
     const vacateMatch = path.match(/^\/tenants\/(\d+)\/vacate$/);
     if (vacateMatch && req.method === "POST") {
       const form = await parseForm(req);
-      const today = new Date().toISOString().slice(0, 10);
-      await repo.vacateTenant(vacateMatch[1], {
-        vacateDate: form.vacateDate || today,
-        // Deposit refund is captured right here at vacate time (most PGs settle
-        // it the same day), but isn't required — leaving it blank/0 is fine,
-        // and it can be filled in or corrected afterward from the profile
-        // page's own "Refund" edit popover (edit-deposit-refund, below).
-        refundAmount: form.refundAmount,
-        refundDate: form.refundDate || form.vacateDate || today,
-      });
+      const today = ledgerDate();
+      try {
+        await repo.vacateTenant(vacateMatch[1], {
+          vacateDate: form.vacateDate || today, refundAmount: form.refundAmount, refundAccountId: form.refundAccountId,
+          refundDate: form.refundDate || form.vacateDate || today,
+        });
+      } catch (e) {
+        const body = await tenantProfilePage(vacateMatch[1]);
+        if (!body) { res.writeHead(404); return res.end("Not found"); }
+        return sendHtml(res, 400, layout({ title: "Tenant", active: "/tenants", user, body, flash: { kind: "bad", text: e.message } }));
+      }
       return redirect(res, `/tenants/${vacateMatch[1]}`);
     }
     // "Give notice" deliberately does NOT touch tenants.status — see the
@@ -252,9 +324,13 @@ const server = http.createServer(async (req, res) => {
     if (editRefundMatch && req.method === "POST") {
       const form = await parseForm(req);
       try {
-        await repo.updateDepositRefund(editRefundMatch[1], { refundAmount: form.refundAmount, refundDate: form.refundDate });
+        await repo.updateDepositRefund(editRefundMatch[1], {
+          refundAmount: form.refundAmount, refundDate: form.refundDate, refundAccountId: form.refundAccountId,
+        });
       } catch (e) {
-        console.error("edit-deposit-refund:", e.message);
+        const body = await tenantProfilePage(editRefundMatch[1]);
+        if (!body) { res.writeHead(404); return res.end("Not found"); }
+        return sendHtml(res, 400, layout({ title: "Tenant", active: "/tenants", user, body, flash: { kind: "bad", text: e.message } }));
       }
       return redirect(res, `/tenants/${editRefundMatch[1]}`);
     }
@@ -273,8 +349,8 @@ const server = http.createServer(async (req, res) => {
       }
       return redirect(res, `/tenants/${tenantRentMatch[1]}`);
     }
-    const tenantDeleteMatch = path.match(/^\/tenants\/(\d+)\/delete$/);
-    if (tenantDeleteMatch && req.method === "POST") {
+    const tenantArchiveMatch = path.match(/^\/tenants\/(\d+)\/(?:archive|delete)$/);
+    if (tenantArchiveMatch && req.method === "POST") {
       const form = await parseForm(req);
       // Preserve whichever status/floor filter the owner was looking at (from the
       // list page's hidden redirectTo) — deleting from a tenant's own profile has
@@ -283,18 +359,18 @@ const server = http.createServer(async (req, res) => {
       if (form.redirectTo) {
         try {
           const u = new URL(form.redirectTo, "http://x");
-          listArgs = { status: u.searchParams.get("status") || "vacated", floorId: u.searchParams.get("floorId") };
+          listArgs = tenantListFilters(u.searchParams, "vacated");
         } catch { /* keep the default */ }
       }
       try {
-        const t = await repo.deleteTenant(tenantDeleteMatch[1]);
+        const t = await repo.archiveTenant(tenantArchiveMatch[1]);
         const body = await tenantsListPage(listArgs);
-        return sendHtml(res, 200, layout({ title: "Tenants", active: "/tenants", user, body, flash: { kind: "good", text: `${t.full_name} deleted — their profile and billing history are permanently removed.` } }));
+        return sendHtml(res, 200, layout({ title: "Tenants", active: "/tenants", user, body, flash: { kind: "good", text: `${t.full_name} archived. Billing history is available in Accounts.` } }));
       } catch (e) {
         // Most likely to fail if it wasn't vacated first — re-render wherever the
         // tenant still exists (their own profile) so the error is visible right there,
         // falling back to the Vacated list if the tenant record is somehow already gone.
-        const profileBody = await tenantProfilePage(tenantDeleteMatch[1]);
+        const profileBody = await tenantProfilePage(tenantArchiveMatch[1]);
         if (profileBody) {
           return sendHtml(res, 200, layout({ title: "Tenant", active: "/tenants", user, body: profileBody, flash: { kind: "bad", text: e.message } }));
         }
@@ -312,10 +388,10 @@ const server = http.createServer(async (req, res) => {
       const form = await parseForm(req);
       try {
         await repo.updateTenant(tenantEditMatch[1], {
-          roomId: form.roomId, bedNo: form.bedNo, fullName: form.fullName, phone: form.phone,
+          roomId: form.roomId, bedNo: form.bedNo, fullName: form.fullName, phone: form.phone, originalPhone: form.originalPhone,
           emergencyName: form.emergencyName, emergencyPhone: form.emergencyPhone, emergencyRelation: form.emergencyRelation,
           occupation: form.occupation, idProofType: "Aadhaar", idProofNumber: form.idProofNumber,
-          joiningDate: form.joiningDate, monthlyRent: form.monthlyRent, depositAmount: form.depositAmount,
+          joiningDate: form.joiningDate, monthlyRent: form.monthlyRent, depositAmount: form.depositAmount, billingType: form.billingType,
           rentDueDay: form.rentDueDay,
         });
         return redirect(res, `/tenants/${tenantEditMatch[1]}`);
@@ -328,7 +404,12 @@ const server = http.createServer(async (req, res) => {
     const voidPayMatch = path.match(/^\/payments\/(\d+)\/void$/);
     if (voidPayMatch && req.method === "POST") {
       const form = await parseForm(req);
-      await repo.voidPayment(voidPayMatch[1], form.reason || "Voided by owner");
+      try {
+        await repo.voidPayment(voidPayMatch[1], form.reason || "Voided by owner");
+      } catch (error) {
+        console.error("void-payment:", error.message);
+        return redirect(res, localRedirect("/rent", form.redirectTo, "payment-reversal-unavailable"));
+      }
       return redirect(res, form.redirectTo || `/tenants/${form.tenantId}`);
     }
     const editPayMatch = path.match(/^\/payments\/(\d+)\/edit$/);
@@ -338,45 +419,72 @@ const server = http.createServer(async (req, res) => {
         await repo.editPayment(editPayMatch[1], { amount: form.amount, accountId: form.accountId, mode: form.mode, reason: form.reason });
       } catch (e) {
         console.error("edit-payment:", e.message);
+        return redirect(res, localRedirect("/rent", form.redirectTo, "payment-edit-failed"));
       }
       return redirect(res, form.redirectTo || `/tenants/${form.tenantId}`);
     }
 
     if (path === "/rent" && req.method === "GET") {
-      const body = await rentPage({ year: url.searchParams.get("year"), month: url.searchParams.get("month"), floorId: url.searchParams.get("floorId") });
-      return sendHtml(res, 200, layout({ title: "Rent Collection", active: "/rent", user, body }));
+      const body = await rentPage({
+        year: url.searchParams.get("year"), month: url.searchParams.get("month"),
+        floorId: url.searchParams.get("floorId"), billing: url.searchParams.get("billing"),
+        search: url.searchParams.get("q") || "", due: url.searchParams.get("due"),
+      });
+      return sendHtml(res, 200, layout({ title: "Rent Collection", active: "/rent", user, body, flash }));
     }
     // The "Manage this due" page — Record payment / Edit amount / Waive all live
     // here now instead of as inline forms in the Rent Collection table row.
     const chargeDetailMatch = path.match(/^\/rent\/charge\/(\d+)$/);
     if (chargeDetailMatch && req.method === "GET") {
-      const body = await chargeDetailPage(chargeDetailMatch[1], { floorId: url.searchParams.get("floorId") });
+      const body = await chargeDetailPage(chargeDetailMatch[1], {
+        floorId: url.searchParams.get("floorId"), billing: url.searchParams.get("billing"),
+        search: url.searchParams.get("q"), due: url.searchParams.get("due"), undo: url.searchParams.get("undo") === "1",
+      });
       if (!body) { res.writeHead(404); return res.end("Not found"); }
-      return sendHtml(res, 200, layout({ title: "Manage due", active: "/rent", user, body }));
+      return sendHtml(res, 200, layout({ title: "Manage due", active: "/rent", user, body, flash }));
+    }
+    const undoRentPaymentMatch = path.match(/^\/rent\/charge\/(\d+)\/undo$/);
+    if (undoRentPaymentMatch && req.method === "POST") {
+      const form = await parseForm(req);
+      const paymentId = Number(form.paymentId);
+      let reversed = null;
+      if (Number.isSafeInteger(paymentId) && paymentId > 0) {
+        try {
+          reversed = await repo.voidPayment(paymentId, "Payment reversed from Rent Collection", {
+            rentChargeId: undoRentPaymentMatch[1],
+          });
+        } catch (e) {
+          console.error("undo-rent-payment:", e.message);
+        }
+      }
+      return redirect(res, localRedirect("/rent", form.redirectTo,
+        reversed ? "payment-reversed" : "payment-reversal-unavailable"));
     }
     const addDueMatch = path.match(/^\/rent\/tenant\/(\d+)\/add-due$/);
     if (addDueMatch && req.method === "POST") {
       const form = await parseForm(req);
       try {
-        await repo.addManualDue(addDueMatch[1], form.year, form.month);
+        const charge = await repo.addManualDue(addDueMatch[1], form.year, form.month, {
+          serviceDate: form.serviceDate, amount: form.amount,
+        });
+        const fallback = `/rent?year=${charge.period_year}&month=${charge.period_month}`;
+        return redirect(res, localRedirect(fallback, form.redirectTo, "charge-saved"));
       } catch (e) {
-        // A due already existing (someone double-clicked, or auto-generation beat us to
-        // it) isn't worth a hard error page — just fall through to the redirect, where
-        // the tenant will now show up in the normal charge list either way.
         console.error("add-due:", e.message);
+        return redirect(res, localRedirect("/rent", form.redirectTo, "charge-failed"));
       }
-      return redirect(res, form.redirectTo || `/rent?year=${form.year}&month=${form.month}`);
     }
     const payMatch = path.match(/^\/rent\/(\d+)\/pay$/);
     if (payMatch && req.method === "POST") {
       const form = await parseForm(req);
-      // Look the charge up directly by id for its tenant_id, rather than
-      // re-deriving it from a year/month charge list — simpler, and works
-      // regardless of whether the caller even has a year/month in hand (the
-      // tenant profile page's own "Record payment" popover doesn't).
-      const charge = await repo.getChargeDetail(payMatch[1]);
-      await repo.recordPayment({ rentChargeId: payMatch[1], tenantId: charge ? charge.tenant_id : null, accountId: form.accountId, amount: form.amount, mode: form.mode, payDate: new Date().toISOString().slice(0, 10) });
-      return redirect(res, form.redirectTo || `/rent?year=${form.year}&month=${form.month}`);
+      try {
+        await repo.recordPayment({ rentChargeId: payMatch[1], accountId: form.accountId,
+          amount: form.amount, mode: form.mode, payDate: ledgerDate(), requestId: form.requestId });
+        return redirect(res, localRedirect(`/rent/charge/${payMatch[1]}`, form.redirectTo, "payment-saved"));
+      } catch (e) {
+        console.error("record-payment:", e.message);
+        return redirect(res, localRedirect(`/rent/charge/${payMatch[1]}`, form.redirectTo, "payment-failed"));
+      }
     }
     const waiveMatch = path.match(/^\/rent\/(\d+)\/waive$/);
     if (waiveMatch && req.method === "POST") {
@@ -402,7 +510,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/accounts" && req.method === "GET") {
-      const body = await accountsPage();
+      const body = await accountsPage({ ...monthlyReportFilters(url.searchParams), chartMonth: url.searchParams.get("chartMonth") });
       return sendHtml(res, 200, layout({ title: "Accounts", active: "/accounts", user, body }));
     }
     if (path === "/accounts" && req.method === "POST") {
@@ -447,41 +555,85 @@ const server = http.createServer(async (req, res) => {
     }
     const acctMatch = path.match(/^\/accounts\/(\d+)$/);
     if (acctMatch && req.method === "GET") {
-      const body = await accountDetailPage(acctMatch[1], { type: url.searchParams.get("type") });
+      const body = await accountDetailPage(acctMatch[1], { type: url.searchParams.get("type"), month: url.searchParams.get("month"), view: url.searchParams.get("view") });
       if (!body) { res.writeHead(404); return res.end("Not found"); }
       return sendHtml(res, 200, layout({ title: "Account", active: "/accounts", user, body }));
     }
 
     if (path === "/expenses" && req.method === "GET") {
-      const body = await expensesPage({ accountId: url.searchParams.get("accountId") });
+      const body = await expensesPage(monthlyReportFilters(url.searchParams));
       return sendHtml(res, 200, layout({ title: "Expenses", active: "/expenses", user, body }));
     }
     if (path === "/expenses" && req.method === "POST") {
       const form = await parseForm(req);
+      const spendingType = form.spendingType ?? "pg";
       try {
-        await repo.createExpense({ accountId: form.accountId, category: form.category, amount: form.amount, expenseDate: form.expenseDate, note: form.note });
-        return redirect(res, "/expenses");
+        await repo.createExpense({ accountId: form.accountId, category: form.category, amount: form.amount,
+          expenseDate: form.expenseDate, note: form.note, requestId: form.requestId, spendingType });
+        const accountId = isDatabaseId(form.filterAccountId) ? form.accountId : null;
+        return redirect(res, expenseReportPath({
+          expenseDate: form.expenseDate, accountId, spendingType: spendingFilter(form.filterSpending) ? spendingType : null,
+        }));
       } catch (e) {
-        const body = await expensesPage({ accountId: form.accountId });
+        const body = await expensesPage({ accountId: form.filterAccountId, month: form.reportMonth, spending: form.filterSpending });
         return sendHtml(res, 200, layout({ title: "Expenses", active: "/expenses", user, body, flash: { kind: "bad", text: e.message } }));
       }
     }
     const expEditMatch = path.match(/^\/expenses\/(\d+)\/edit$/);
     if (expEditMatch && req.method === "POST") {
       const form = await parseForm(req);
+      const destination = new URL(localRedirect("/expenses", form.redirectTo), "http://pgledger.local");
+      const filters = monthlyReportFilters(destination.searchParams);
       try {
-        await repo.updateExpense(expEditMatch[1], { category: form.category, amount: form.amount, expenseDate: form.expenseDate, accountId: form.accountId, note: form.note });
+        const expense = await repo.updateExpense(expEditMatch[1], form);
+        return redirect(res, expenseReportPath({
+          expenseDate: expense.expense_date,
+          accountId: isDatabaseId(filters.accountId) ? expense.account_id : null,
+          spendingType: spendingFilter(filters.spending) ? expense.spending_type : null,
+        }));
       } catch (e) {
-        const body = await expensesPage({ accountId: url.searchParams.get("accountId") });
+        const body = await expensesPage(filters);
         return sendHtml(res, 200, layout({ title: "Expenses", active: "/expenses", user, body, flash: { kind: "bad", text: e.message } }));
       }
-      return redirect(res, form.redirectTo || "/expenses");
     }
     const expDeleteMatch = path.match(/^\/expenses\/(\d+)\/delete$/);
     if (expDeleteMatch && req.method === "POST") {
       const form = await parseForm(req);
       await repo.deleteExpense(expDeleteMatch[1], form.reason || "Deleted by owner");
-      return redirect(res, form.redirectTo || "/expenses");
+      return redirect(res, localRedirect("/expenses", form.redirectTo));
+    }
+
+    if (path === "/complaints" && req.method === "GET") {
+      return await sendComplaints(res, user, { flash });
+    }
+    if (path === "/complaints" && req.method === "POST") {
+      const form = await parseForm(req);
+      const draft = { roomId: form.roomId, tenantId: form.tenantId, issue: (form.issue || "").trim(),
+        status: form.status || "not_started" };
+      let error;
+      if (!isDatabaseId(draft.roomId) || !isDatabaseId(draft.tenantId)) {
+        error = "Choose a room and the tenant who reported the issue.";
+      } else if (!draft.issue || draft.issue.length > 2000) {
+        error = "Enter an issue of up to 2,000 characters.";
+      } else if (!Object.hasOwn(repo.complaintStatuses, draft.status)) {
+        error = "Choose a valid status.";
+      } else if (await repo.createComplaint(draft)) {
+        return redirect(res, "/complaints?notice=complaint-saved");
+      } else {
+        error = "That tenant is no longer listed in the selected room. Choose the room and tenant again.";
+      }
+      return await sendComplaints(res, user, { status: 400, draft: { ...draft, issue: draft.issue.slice(0, 2000) },
+        flash: { kind: "bad", text: error } });
+    }
+    const complaintStatusMatch = path.match(/^\/complaints\/(\d+)\/status$/);
+    if (complaintStatusMatch && req.method === "POST") {
+      const { status } = await parseForm(req);
+      if (!Object.hasOwn(repo.complaintStatuses, status)) {
+        return await sendComplaints(res, user, { status: 400, flash: { kind: "bad", text: "Choose a valid status." } });
+      }
+      const id = complaintStatusMatch[1];
+      const updated = isDatabaseId(id) && await repo.updateComplaintStatus(id, status);
+      return redirect(res, updated ? "/complaints?notice=complaint-status-updated" : "/complaints?notice=complaint-unavailable");
     }
 
     // Adding/removing owner or staff logins. Deliberately no public sign-up
@@ -495,7 +647,7 @@ const server = http.createServer(async (req, res) => {
     if (path === "/users" && req.method === "POST") {
       const form = await parseForm(req);
       try {
-        if (String(form.password || "").length < 6) throw new Error("Password needs to be at least 6 characters.");
+        if (String(form.password || "").length < 15) throw new Error("Password needs to be at least 15 characters.");
         await repo.createUser({ name: form.name, email: form.email, passwordHash: hashPassword(form.password) });
         return redirect(res, "/users");
       } catch (e) {

@@ -1,10 +1,15 @@
 import pw from "/home/claude/.npm-global/lib/node_modules/playwright/index.js";
 const { chromium } = pw;
 import path from "node:path";
+import { ledgerDate, reportMonth } from "../src/period.js";
 
 const BASE = "http://localhost:3000";
 const SHOTS = "/tmp/pg-ledger-app/e2e/shots";
 const results = [];
+const today = ledgerDate();
+const [year, month] = today.split("-").map(Number);
+const rentUrl = `${BASE}/rent?year=${year}&month=${month}`;
+const [nextYear, nextMonth] = reportMonth().next.split("-").map(Number);
 
 function check(name, cond, detail = "") {
   results.push({ name, pass: !!cond, detail });
@@ -80,12 +85,33 @@ async function login(page) {
   // suite talks to plain http://localhost, so Secure must be OFF here (a
   // hardcoded Secure flag would silently break login over plain HTTP).
   const sessionCookie = (await ctx.cookies()).find((c) => c.name === "pgl_session");
-  check("Session cookie is HttpOnly and NOT Secure over plain HTTP", !!sessionCookie && sessionCookie.httpOnly === true && sessionCookie.secure === false);
+  check("Session cookie is HttpOnly and NOT Secure over plain HTTP", !!sessionCookie && sessionCookie.httpOnly === true && sessionCookie.secure === false && sessionCookie.expires === -1);
 
   const dashHtml = await page.content();
   check("Dashboard shows KPI tiles", dashHtml.includes("Expected") && dashHtml.includes("Collected") && dashHtml.includes("Outstanding"));
 
   check("Desktop: dashboard has no horizontal overflow", await noHOverflow(page));
+
+  const todaySection = page.getByRole("region", { name: "Today", exact: true });
+  for (const [label, selector] of [
+    ["Overdue rent", '.rent-table-wrap td[data-label="Tenant"]'],
+    ["Due today", '.rent-table-wrap td[data-label="Tenant"]'],
+    ["Upcoming checkouts", '.tenant-table-wrap td[data-label="Checkout"]'],
+  ]) {
+    const link = todaySection.getByRole("link", { name: new RegExp(label) });
+    const count = Number(await link.locator(".today-link-count").innerText());
+    await link.click();
+    check(`Today: ${label} count matches the linked results`, await page.locator(selector).count() === count);
+    await page.goto(`${BASE}/dashboard`);
+  }
+  const vacancyLink = todaySection.getByRole("link", { name: /Vacant beds/ });
+  const vacancyCount = Number(await vacancyLink.locator(".today-link-count").innerText());
+  await vacancyLink.click();
+  const vacancies = await page.locator('.room-table td[data-label="Availability"]').allInnerTexts();
+  check("Today: Vacant beds links to the rooms with availability",
+    page.url().includes("availability=available") &&
+    vacancies.reduce((sum, text) => sum + Number(text.match(/^\d+/)?.[0] || 0), 0) === vacancyCount);
+  await page.goto(`${BASE}/dashboard`);
 
   // Floor performance table: Expected/Actual/Difference per floor, plus Total and
   // Outstanding summary rows underneath (mirrors the owner's own spreadsheet).
@@ -204,68 +230,68 @@ async function login(page) {
   check("Tenants list loads", (await page.content()).includes("Tenants"));
   check("Desktop: tenants list has no horizontal overflow", await noHOverflow(page));
 
-  // 5b. Floor filter on the Tenants list — same tabs pattern as Rent Collection.
+  // Desktop filters share the search form and can be applied together.
+  const tenantFilters = page.getByRole("form", { name: "Filter results" });
+  const showTenants = () => tenantFilters.getByRole("button", { name: "Show results" }).click();
+  const floorSelect = tenantFilters.getByLabel("Floor", { exact: true });
+  const groundFloorId = await floorSelect.locator("option", { hasText: "Ground Floor" }).getAttribute("value");
   const allFloorsRowCount = await page.locator("table.responsive tbody tr").count();
-  check("Tenants list shows an 'All floors' tab plus one per floor", await page.locator(".tabs a", { hasText: "All floors" }).count() === 1 && await page.locator(".tabs a", { hasText: "Ground Floor" }).count() === 1);
-
-  await page.locator(".tabs a", { hasText: "Ground Floor" }).click();
+  await floorSelect.selectOption(groundFloorId);
+  await showTenants();
   await page.waitForLoadState("networkidle");
   await shot(page, "04b-tenants-floor-filtered.png");
-  const groundFloorRows = page.locator("table.responsive tbody tr");
-  const groundFloorRowCount = await groundFloorRows.count();
-  const groundFloorText = await groundFloorRows.allInnerTexts();
-  check("Filtering by Ground Floor shows fewer rows than 'All floors', all on that floor", groundFloorRowCount > 0 && groundFloorRowCount < allFloorsRowCount && groundFloorText.every((t) => t.includes("Ground Floor")));
-  check("Ground Floor tab is marked active and the URL carries floorId", page.url().includes("floorId") && (await page.locator(".tabs a.active", { hasText: "Ground Floor" }).count()) === 1);
+  const groundFloorRooms = await page.locator('table.responsive td[data-label="Room"]').allInnerTexts();
+  check("The floor dropdown limits the results and keeps its selected value",
+    groundFloorRooms.length > 0 && groundFloorRooms.length < allFloorsRowCount &&
+    groundFloorRooms.every((room) => room.startsWith("G")) && await floorSelect.inputValue() === groundFloorId);
 
-  // The floor filter composes with the status tabs, preserving whichever is active.
-  // Exact-text match for "All" — "All floors" also contains the substring "All",
-  // so a plain hasText:"All" would ambiguously match both tab rows.
-  await page.locator(".tabs a", { hasText: /^All$/ }).click();
+  await tenantFilters.getByLabel("Status", { exact: true }).selectOption("all");
+  await showTenants();
   await page.waitForLoadState("networkidle");
-  check("Switching status tab while floor-filtered keeps the floor filter applied", page.url().includes("status=all") && page.url().includes("floorId") && (await page.locator(".tabs a.active", { hasText: "Ground Floor" }).count()) === 1);
-
-  await page.locator(".tabs a", { hasText: "All floors" }).click();
+  check("Changing status keeps the selected floor",
+    new URL(page.url()).searchParams.get("status") === "all" && await floorSelect.inputValue() === groundFloorId);
+  await floorSelect.selectOption("");
+  await showTenants();
   await page.waitForLoadState("networkidle");
-  check("'All floors' clears the floor filter but keeps the status tab", !page.url().includes("floorId") && page.url().includes("status=all"));
+  check("All floors keeps the status filter", !new URL(page.url()).searchParams.get("floorId") &&
+    await tenantFilters.getByLabel("Status", { exact: true }).inputValue() === "all");
 
-  // 5c. Free-text search box — plain GET form, no JavaScript, just a page
-  // reload with ?q=. Pick a real tenant's name off the current (unfiltered,
-  // status=all) list rather than hardcoding one, so this doesn't depend on
-  // exact seed data — and capture this page's own row count as the baseline,
-  // since allFloorsRowCount above was measured back on the status=active tab.
   const unfilteredRowCount = await page.locator("table.responsive tbody tr").count();
-  const someTenantName = await page.locator(".card-id").first().innerText();
-  const firstWord = someTenantName.split(" ")[0];
-  await page.fill('input[name="q"]', firstWord);
-  await page.locator('form[action="/tenants"] button:has-text("Search")').click();
+  const firstWord = (await page.locator(".card-id").first().innerText()).split(" ")[0];
+  const searchTenants = tenantFilters.getByRole("searchbox", { name: "Search tenants" });
+  await searchTenants.fill(firstWord);
+  await showTenants();
   await page.waitForLoadState("networkidle");
-  check("Searching by name filters the tenant list to matches", page.url().includes(`q=${firstWord}`) && (await page.locator(".card-id", { hasText: firstWord }).count()) >= 1);
   const searchedRowCount = await page.locator("table.responsive tbody tr").count();
-  check("Search results are a subset of the unfiltered list", searchedRowCount > 0 && searchedRowCount <= unfilteredRowCount);
+  check("Search by name narrows the tenant list", searchedRowCount > 0 && searchedRowCount <= unfilteredRowCount &&
+    await page.locator(".card-id", { hasText: firstWord }).count() >= 1);
 
-  await page.locator(".tabs a", { hasText: /^Ground Floor$/ }).click();
-  await page.fill('input[name="q"]', "g02");
-  await page.locator('form[action="/tenants"] button:has-text("Search")').click();
+  await floorSelect.selectOption(groundFloorId);
+  await tenantFilters.getByLabel("Stay type").selectOption("monthly");
+  await searchTenants.fill("g02");
+  await showTenants();
   await page.waitForLoadState("networkidle");
   const matchedRooms = await page.locator('table.responsive td[data-label="Room"]').allInnerTexts();
   const roomSearchParams = new URL(page.url()).searchParams;
-  check("Room-number search is case-insensitive and preserves the floor and status filters",
+  check("Room search combines with the selected floor, status and stay type",
     matchedRooms.length > 0 && matchedRooms.every((room) => room.startsWith("G02-")) &&
-    roomSearchParams.has("floorId") && roomSearchParams.get("status") === "all");
-  await page.locator(".tabs a", { hasText: /^All floors$/ }).click();
+    roomSearchParams.get("floorId") === groundFloorId && roomSearchParams.get("status") === "all" &&
+    roomSearchParams.get("billing") === "monthly");
 
-  await page.fill('input[name="q"]', "zzz-no-such-tenant-zzz");
-  await page.locator('form[action="/tenants"] button:has-text("Search")').click();
+  await floorSelect.selectOption("");
+  await tenantFilters.getByLabel("Stay type").selectOption("");
+  await searchTenants.fill("zzz-no-such-tenant-zzz");
+  await showTenants();
   await page.waitForLoadState("networkidle");
-  check("A search with no matches shows the empty state naming the search term", (await page.content()).includes("No tenants match"));
-
-  await page.locator("a", { hasText: "✕ Clear search" }).click();
+  check("A search with no matches shows the empty state", (await page.content()).includes("No tenants match"));
+  await tenantFilters.getByRole("link", { name: "Clear search" }).click();
   await page.waitForLoadState("networkidle");
-  check("Clearing the search restores the full list", !page.url().includes("q=") && (await page.locator("table.responsive tbody tr").count()) === unfilteredRowCount);
+  check("Clearing search restores the full list", !new URL(page.url()).searchParams.has("q") &&
+    await page.locator("table.responsive tbody tr").count() === unfilteredRowCount);
 
   // 6. Add a new tenant (free bed: room G02, bed 3)
   await page.goto(`${BASE}/tenants/new`);
-  const depositInput = page.getByLabel("Deposit paid");
+  const depositInput = page.getByLabel("Deposit due");
   check("Add Tenant defaults the deposit to ₹2,000", await depositInput.inputValue() === "2000");
   await depositInput.fill("2750");
   const g02Value = await page.locator("#roomSel option", { hasText: "G02" }).getAttribute("value");
@@ -291,9 +317,13 @@ async function login(page) {
   const detailsCard = page.locator('.card', { has: page.locator('h2', { hasText: "Details" }) });
   const savedDeposit = detailsCard.getByText("Deposit", { exact: true }).locator("..").locator(":scope > .mono");
   check("New tenant profile shows the amount entered for the deposit", await savedDeposit.innerText() === "₹2,750");
+  const chargeCard = page.locator('.card', { has: page.getByRole("heading", { name: "Rent and deposit dues" }) });
+  const depositChargeRow = chargeCard.locator("tbody tr", { hasText: /Deposit ·/ });
+  check("The new tenant has a separate deposit due for ₹2,750", await depositChargeRow.locator('td[data-label="Outstanding"]').innerText() === "₹2,750");
   await page.goto(`${afterAddUrl}/edit`);
+  const editDepositInput = page.getByLabel("Deposit amount");
   await page.selectOption("#roomSel", g01Value);
-  check("Selecting a ₹6,500 room on Edit Tenant preserves the deposit", await depositInput.inputValue() === "2750");
+  check("Selecting a ₹6,500 room on Edit Tenant preserves the deposit", await editDepositInput.inputValue() === "2750");
   await page.selectOption("#roomSel", g02Value);
   await page.selectOption("#bedSel", "3");
   await page.getByRole("button", { name: "Save changes" }).click();
@@ -301,6 +331,16 @@ async function login(page) {
   check("Saving after changing the room selection preserves the stored deposit", await savedDeposit.innerText() === "₹2,750");
   const waHref = await page.locator('a.icon-btn.wa').first().getAttribute("href");
   check("Tenant profile phone shows a WhatsApp icon linking to wa.me/91<number>", waHref === "https://wa.me/919999900000", waHref);
+  await detailsCard.locator("summary", { hasText: "Edit phone" }).click();
+  await detailsCard.getByLabel("Phone number").fill("09000000009");
+  await detailsCard.getByRole("button", { name: "Save phone" }).click();
+  check("Updating just the phone saves a leading zero and preserves the deposit",
+    (await detailsCard.innerText()).includes("09000000009") && await savedDeposit.innerText() === "₹2,750");
+  await depositChargeRow.locator('label[title="Record a payment"]').click();
+  const depositPayment = depositChargeRow.locator('form[action$="/pay"]');
+  await depositPayment.locator('select[name="accountId"]').selectOption({ label: "Cash" });
+  await depositPayment.locator('button[title="Save payment"]').click();
+  check("Collecting the deposit clears only the deposit balance", await depositChargeRow.locator('td[data-label="Outstanding"]').innerText() === "₹0");
 
   // 6b2. Quick inline edit of Monthly rent from the Details card (a lighter-weight
   // sibling to the full Edit Tenant form) — only future auto-generated charges
@@ -313,7 +353,6 @@ async function login(page) {
   check("Editing monthly rent from the tenant profile's Details card updates the figure shown", (await detailsCardAfter.innerText()).includes("8,888"));
 
   // 6c. Add / edit / waive / reinstate a due, directly from the tenant profile page
-  const chargeCard = page.locator('.card', { has: page.locator('h2', { hasText: "Rent charge history" }) });
   await chargeCard.locator('summary', { hasText: "+ Add due" }).click();
   await chargeCard.locator('select[name="month"]').selectOption("3");
   await chargeCard.locator('input[name="year"]').fill("2027");
@@ -322,7 +361,7 @@ async function login(page) {
   await shot(page, "05b-tenant-add-due.png");
   const dueRow = page.locator('.card table tbody tr', { hasText: "2027-03" });
   check("Add due (from the tenant page) creates a new rent charge row for that month", await dueRow.count() === 1);
-  check("A freshly added, unpaid due shows as Overdue (not a bare 'Active' status)", (await dueRow.innerText()).includes("Overdue"));
+  check("A newly added rent charge shows its date-based status", (await dueRow.innerText()).includes(today < "2027-03-05" ? "Not due" : today === "2027-03-05" ? "Due" : "Overdue"));
 
   // Both the Edit-amount and Waive popovers live in the same row's DOM (just
   // hidden by the checkbox hack until opened), and both happen to have a
@@ -373,12 +412,49 @@ async function login(page) {
   check("Occupied bed shown disabled in Add Tenant form", bed3Disabled !== null);
 
   // 7. Rent Collection page — icon-based row actions
-  await page.goto(`${BASE}/rent?year=2026&month=9`);
+  await page.goto(rentUrl);
   await shot(page, "06-rent-before.png");
   let rentHtml = await page.content();
   check("Rent Collection page loads with charges", rentHtml.includes("Rent Collection") && rentHtml.includes("Overdue"));
 
   const mainTable = page.locator(".card table").first();
+  const expectedPositions = await mainTable.locator(".rent-expected-amount").evaluateAll((amounts) =>
+    amounts.map((amount) => amount.getBoundingClientRect().right));
+  check("All Expected amounts and the total share the same right edge",
+    expectedPositions.length > 1 && Math.max(...expectedPositions) - Math.min(...expectedPositions) < 0.5);
+  const rentDesktopViewport = page.viewportSize();
+  await page.setViewportSize({ width: 1100, height: rentDesktopViewport.height });
+  check("Rent Collection uses compact cards before the table would overflow",
+    await page.locator(".rent-cards").isVisible() && !(await mainTable.isVisible()) && await noHOverflow(page));
+  await page.setViewportSize(rentDesktopViewport);
+  const searchableRentRow = mainTable.locator("tbody tr").filter({
+    has: page.getByRole("link", { name: "Undo payment", exact: true }),
+  }).first();
+  const searchableRoom = (await searchableRentRow.locator('td[data-label="Room"]').innerText()).trim();
+  const searchableTenant = (await searchableRentRow.locator("a.card-id").innerText()).trim();
+  const rentFilterForm = page.getByRole("form", { name: "Filter results" });
+  const rentSearch = rentFilterForm.getByRole("searchbox", { name: "Tenant name or room number" });
+  await rentSearch.fill(searchableRoom.toLowerCase());
+  await rentFilterForm.getByRole("button", { name: "Show results" }).click();
+  await page.waitForLoadState("networkidle");
+  const matchedRentRooms = await mainTable.locator('tbody td[data-label="Room"]').allInnerTexts();
+  check("Rent Collection filters by room number without case sensitivity",
+    matchedRentRooms.length > 0 && matchedRentRooms.every((room) => room.toLowerCase().includes(searchableRoom.toLowerCase())));
+  await searchableRentRow.getByRole("link", { name: "Undo payment" }).click();
+  const undoPayment = page.getByRole("region", { name: "Undo payment" });
+  check("Undo shows the receipt and asks for confirmation",
+    await undoPayment.getByRole("radio").count() > 0 && await undoPayment.getByRole("button", { name: "Confirm reversal" }).isVisible());
+  await undoPayment.getByRole("link", { name: "Cancel" }).click();
+  check("Cancelling Undo returns to the room search", new URL(page.url()).searchParams.get("q") === searchableRoom.toLowerCase());
+  await rentSearch.fill(searchableTenant.toUpperCase());
+  await rentFilterForm.getByRole("button", { name: "Show results" }).click();
+  await page.waitForLoadState("networkidle");
+  const matchedRentTenants = await mainTable.locator("tbody a.card-id").allInnerTexts();
+  check("Rent Collection also filters by tenant name without case sensitivity",
+    matchedRentTenants.length > 0 && matchedRentTenants.every((name) => name.trim() === searchableTenant));
+  await rentFilterForm.getByRole("link", { name: "Clear search" }).click();
+  await page.waitForLoadState("networkidle");
+
   const overdueRows = mainTable.locator("tbody tr", { hasText: "Overdue" });
   const overdueCount = await overdueRows.count();
   check("At least 2 overdue charges exist in the main table to test with", overdueCount >= 2, `overdue=${overdueCount}`);
@@ -403,11 +479,11 @@ async function login(page) {
     (await waivedRow.locator('label[title="Edit amount"]').count()) === 0);
 
   // 9. THE CORE REGRESSION TEST: reload twice, confirm the charge did NOT regenerate
-  await page.goto(`${BASE}/rent?year=2026&month=9`);
+  await page.goto(rentUrl);
   await page.waitForLoadState("networkidle");
   let reRow = page.locator(".card table").first().locator("tr", { has: page.locator("a", { hasText: waiveTargetName }) });
   check(`BUG-FIX REGRESSION: exactly one row for ${waiveTargetName} after reload, still Waived`, (await reRow.count()) === 1 && (await reRow.innerText()).includes("Waived"));
-  await page.goto(`${BASE}/rent?year=2026&month=9`);
+  await page.goto(rentUrl);
   await page.waitForLoadState("networkidle");
   reRow = page.locator(".card table").first().locator("tr", { has: page.locator("a", { hasText: waiveTargetName }) });
   check(`Still exactly one row for ${waiveTargetName} after a second reload`, (await reRow.count()) === 1);
@@ -439,7 +515,7 @@ async function login(page) {
   check("Edited amount shows ₹7,200 with a 'was' note, right in the Expected cell", editedText.includes("7,200") && editedText.includes("was"));
 
   // 11b. Survives a reload
-  await page.goto(`${BASE}/rent?year=2026&month=9`);
+  await page.goto(rentUrl);
   await page.waitForLoadState("networkidle");
   const editedRow2 = page.locator(".card table").first().locator("tr", { has: page.locator("a", { hasText: waiveTargetName }) });
   check("Edited amount (₹7,200) still shown after reloading the list", (await editedRow2.innerText()).includes("7,200"));
@@ -455,13 +531,16 @@ async function login(page) {
   await page.waitForLoadState("networkidle");
 
   // 12. Record a payment for a second, different overdue tenant via its Pay icon popover
-  await page.goto(`${BASE}/rent?year=2026&month=9`);
+  await page.goto(rentUrl);
   await page.waitForLoadState("networkidle");
   const payTargetRow = page.locator(".card table").first().locator("tbody tr", { hasText: "Overdue" }).filter({ hasNotText: waiveTargetName }).first();
   const payTargetName = (await payTargetRow.locator("a").first().innerText()).trim();
   check(`A second, different overdue tenant found to pay (${payTargetName})`, payTargetName.length > 0 && payTargetName !== waiveTargetName);
   await payTargetRow.locator('label[title="Record a payment"]').click();
   await shot(page, "12-pay-popover-open.png");
+  const payAmount = payTargetRow.locator('form[action$="/pay"] input[name="amount"]');
+  const firstInstallment = Number(await payAmount.inputValue()) - 500;
+  await payAmount.fill(String(firstInstallment));
   await payTargetRow.locator('.ie-form.popover select[name="accountId"]').selectOption({ label: "Cash" });
   await payTargetRow.locator('.ie-form.popover select[name="mode"]').selectOption("cash");
   await payTargetRow.locator('.ie-form.popover button[title="Save payment"]').click();
@@ -471,10 +550,9 @@ async function login(page) {
   // .lbl (the "via ..." note) is upper-cased by CSS (text-transform), so compare
   // case-insensitively — the rendered text is "VIA CASH", not "via Cash".
   const payText = await payRowAfter.innerText();
-  check(`Payment recorded: ${payTargetName} now shows Paid, ₹0 outstanding, and "via Cash"`, payText.includes("Paid") && !payText.includes("Overdue") && payText.toLowerCase().includes("cash"));
+  check(`Partial payment recorded for ${payTargetName} via Cash`, payText.includes("Partial") && !payText.includes("Overdue") && payText.toLowerCase().includes("cash"));
 
-  // 13. Record a SECOND payment for the same tenant from a DIFFERENT account (e.g. a
-  // top-up / correction) and confirm the Paid cell turns into a multi-account dropdown.
+  // Pay the remaining balance through a second account.
   await payRowAfter.locator('label[title="Record a payment"]').click();
   await payRowAfter.locator('.ie-form.popover input[name="amount"]').fill("500");
   await payRowAfter.locator('.ie-form.popover select[name="accountId"]').selectOption({ label: "UPI Collect" });
@@ -483,6 +561,7 @@ async function login(page) {
   await page.waitForLoadState("networkidle");
   const splitRow = page.locator(".card table").first().locator("tr", { has: page.locator("a", { hasText: payTargetName }) });
   await shot(page, "14-rent-split-payment.png");
+  check("A fully paid charge has no Record payment action", await splitRow.locator('label[title="Record a payment"]').count() === 0);
   check(`${payTargetName}'s Paid cell now shows a "2 accounts" dropdown instead of a single "via" note`, (await splitRow.locator(".acct-dropdown").count()) === 1);
   await splitRow.locator(".acct-dropdown summary").click();
   const breakdownText = await splitRow.locator(".acct-breakdown").innerText();
@@ -543,12 +622,12 @@ async function login(page) {
   }
   check("Desktop: tenant profile has no horizontal overflow", await noHOverflow(page));
 
-  // 15. Due-date gating: a "Not due yet this month" section exists with a working "Add due now"
-  await page.goto(`${BASE}/rent?year=2026&month=9`);
+  // 15. A future month shows monthly tenants with an option to add a due early.
+  await page.goto(`${BASE}/rent?year=${nextYear}&month=${nextMonth}`);
   await page.waitForLoadState("networkidle");
-  const notDueSection = page.locator("text=Not due yet this month");
+  const notDueSection = page.locator("text=Monthly tenants without a charge");
   const hasNotDueSection = await notDueSection.count() > 0;
-  check("Rent Collection shows a 'Not due yet this month' section for tenants whose due day hasn't arrived", hasNotDueSection);
+  check("Rent Collection shows a 'Monthly tenants without a charge' section for tenants whose due day hasn't arrived", hasNotDueSection);
   if (hasNotDueSection) {
     const notDueTable = page.locator(".card table").nth(1);
     const notDueRow = notDueTable.locator("tbody tr").first();
@@ -572,14 +651,51 @@ async function login(page) {
   // Income-by-account summary table (mirrors the owner's spreadsheet's Accounts
   // table: each account's total income, plus a grand Total row) sits above the
   // account cards, and is separate from the per-account balance shown on a card.
-  const incomeCard = page.locator('.card', { has: page.locator('h2', { hasText: "Income by account" }) });
-  check("Accounts page shows an Income by account summary table", await incomeCard.count() === 1);
+  const incomeCard = page.locator('.card', { has: page.locator('h2', { hasText: "Income and expenses by account" }) });
+  check("Accounts page shows a monthly income and expenses summary", await incomeCard.count() === 1);
   check("Income by account table has a Total row summing every account's income", (await incomeCard.locator('tfoot').innerText()).includes("Total"));
   const incomeRowCount = await incomeCard.locator('tbody tr').count();
   const acctCardCount = await page.locator('.card .acct-name').count();
   check("Income by account table lists every account (same count as the cards below)", incomeRowCount === acctCardCount, `income rows=${incomeRowCount} cards=${acctCardCount}`);
 
-  await page.locator("a:has-text('view transactions')").first().click();
+  const accountMonthControl = page.getByRole("form", { name: "Filter by month" }).locator('input[name="month"]');
+  const originalAccountMonth = await accountMonthControl.inputValue();
+  await page.getByRole("link", { name: "Previous month" }).click();
+  const previousAccountMonth = await accountMonthControl.inputValue();
+  check("Accounts can browse a prior month", previousAccountMonth < originalAccountMonth);
+  await page.getByRole("link", { name: "Next month" }).click();
+  check("Accounts can return to the current month", await accountMonthControl.inputValue() === originalAccountMonth);
+
+  const cashFlow = page.getByRole("region", { name: "Monthly cash flow" });
+  const monthLinks = cashFlow.getByRole("link", { name: /breakdown/ });
+  check("Cash flow shows six selectable months", await monthLinks.count() === 6);
+  const accountFilter = cashFlow.getByRole("combobox", { name: "Account", exact: true });
+  await accountFilter.selectOption({ label: "Cash" });
+  const cashAccountId = await accountFilter.inputValue();
+  await cashFlow.getByRole("button", { name: "Apply" }).click();
+  check("Cash flow filters to Cash", new URL(page.url()).searchParams.get("accountId") === cashAccountId &&
+    await page.locator("#account-month-summary tbody tr").count() === 1);
+  const chartMonths = await cashFlow.locator(".cash-flow-month-label").allTextContents();
+  await monthLinks.nth(4).click();
+  const chartSelection = new URL(page.url());
+  check("Selecting a chart month updates the breakdown and keeps the full chart visible",
+    chartSelection.hash === "" && chartSelection.searchParams.get("month") === previousAccountMonth &&
+    chartSelection.searchParams.get("chartMonth") === originalAccountMonth &&
+    chartSelection.searchParams.get("accountId") === cashAccountId &&
+    await page.locator("#account-month-summary h2").innerText() ===
+      `Income and expenses by account · ${reportMonth(previousAccountMonth).label}` &&
+    (await cashFlow.locator(".cash-flow-month-label").allTextContents()).join() === chartMonths.join());
+  await monthLinks.first().click();
+  check("Selecting the oldest visible month still shows the same six months",
+    (await cashFlow.locator(".cash-flow-month-label").allTextContents()).join() === chartMonths.join() &&
+    await monthLinks.first().getAttribute("aria-current") === "true");
+  await page.getByRole("link", { name: "Next month" }).click();
+  check("Next month advances the chart from the end of its six-month window",
+    await accountMonthControl.inputValue() === reportMonth(originalAccountMonth).next &&
+    (await cashFlow.locator(".cash-flow-month-label").allTextContents()).slice(0, 5).join() === chartMonths.slice(1).join());
+  await page.goto(`${BASE}/accounts`);
+
+  await page.getByRole("link", { name: "View ledger" }).first().click();
   await page.waitForLoadState("networkidle");
   await shot(page, "19-account-detail.png");
   check("Account detail/ledger page loads", (await page.content()).includes("Credit") || (await page.content()).includes("Debit"));
@@ -669,6 +785,10 @@ async function login(page) {
   const filteredExpenseRows = await page.locator("table.responsive tbody tr").allInnerTexts();
   check(`Filtered expenses list only shows ${newExpenseAccountName} expenses`, filteredExpenseRows.length > 0 && filteredExpenseRows.every((t) => t.includes(newExpenseAccountName)), filteredExpenseRows.join(" | "));
   check("Filtered account tab is marked active", (await page.locator(".tabs a.active", { hasText: newExpenseAccountName }).count()) === 1);
+  await page.getByRole("link", { name: "Previous month" }).click();
+  check("Previous month keeps the account filter and excludes this month's new expense",
+    page.url().includes("accountId=") && await newExpenseRow.count() === 0);
+  await page.getByRole("link", { name: "Next month" }).click();
   await page.locator(".tabs a", { hasText: "All accounts" }).click();
   await page.waitForLoadState("networkidle");
   check("'All accounts' clears the filter and still shows the new expense", !page.url().includes("accountId") && (await page.locator("table.responsive tbody tr", { hasText: "E2E Test Expense" }).count()) === 1);
@@ -691,6 +811,23 @@ async function login(page) {
   await page.waitForLoadState("networkidle");
   check("Deleting an expense removes it from the active list", !(await page.content()).includes("E2E Test Expense (edited)"));
 
+  await page.locator("summary:has-text('Log an expense')").click();
+  const expenseForm = page.locator('form[action="/expenses"]');
+  await expenseForm.getByRole("combobox", { name: "Spending type" }).selectOption("personal");
+  await expenseForm.locator('input[name="category"]').fill("E2E Personal Spending");
+  await expenseForm.locator('input[name="amount"]').fill("700");
+  await expenseForm.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByRole("navigation", { name: "Spending type" }).getByRole("link", { name: "Personal spending" }).click();
+  const personalExpenseRow = page.locator("table tbody tr", { hasText: "E2E Personal Spending" });
+  check("Personal spending is saved and shown separately", await personalExpenseRow.locator('td[data-label="Spending type"]').innerText() === "Personal spending");
+  await page.goto(`${BASE}/accounts`);
+  await cashFlow.getByRole("combobox", { name: "Spending", exact: true }).selectOption("personal");
+  await cashFlow.getByRole("button", { name: "Apply", exact: true }).click();
+  check("The Personal spending chart shows personal bars while preserving the profit totals",
+    await cashFlow.locator(".cash-flow-bar.cash-flow-personal").count() === 6 &&
+    await cashFlow.locator(".cash-flow-bar.cash-flow-expense").count() === 0 &&
+    (await cashFlow.locator(".cash-flow-totals").innerText()).includes("Left after personal spending"));
+
   // 18. Give notice, cancel it, then vacate (with a deposit refund) the test
   // tenant we created — cleanup, and coverage for all three new actions.
   await page.goto(`${BASE}/tenants?status=active`);
@@ -704,16 +841,16 @@ async function login(page) {
     // (they're still fully active, just flagged) and must show the expected
     // vacate date on the profile.
     await page.locator('.ie-view label[for="notice-toggle"]').click();
-    await page.locator('form[action$="/give-notice"] input[name="expectedVacateDate"]').fill("2026-09-30");
+    await page.locator('form[action$="/give-notice"] input[name="expectedVacateDate"]').fill(today);
     await page.locator('form[action$="/give-notice"] button[title="Save"]').click();
     await page.waitForLoadState("networkidle");
-    check("Giving notice shows a Notice pill with the expected vacate date", (await page.content()).includes("Notice") && (await page.content()).includes("2026-09-30"));
+    check("Giving notice shows a Notice pill with the expected vacate date", (await page.content()).includes("Notice") && (await page.content()).includes(today));
     await page.goto(`${BASE}/tenants?status=active`);
     await page.waitForLoadState("networkidle");
     check("A tenant on notice still appears under the Active tab (they haven't left yet)", (await page.locator(".card table tbody tr", { hasText: "Test Tenant E2E" }).count()) === 1);
 
     // The Dashboard's "Coming up" card should now list this tenant under On
-    // notice, flagged as vacating this month (2026-09-30 is this test's "today").
+    // notice, flagged as vacating this month.
     await page.goto(`${BASE}/dashboard`);
     await page.waitForLoadState("networkidle");
     const comingUpWithNotice = page.locator(".card", { has: page.locator("h2", { hasText: "Coming up" }) });
@@ -732,58 +869,40 @@ async function login(page) {
 
     // 18c. Vacate and enter a refund amount different from the deposit.
     await page.locator('.ie-view label[for="vacate-toggle"]').click();
-    await page.locator('form[action$="/vacate"] input[name="refundAmount"]').fill("5000");
+    await page.locator('form[action$="/vacate"] input[name="refundAmount"]').fill("2500");
+    await page.locator('form[action$="/vacate"] select[name="refundAccountId"]').selectOption({ label: "Cash" });
     await page.locator('form[action$="/vacate"] button[title="Confirm vacate"]').click();
     await page.waitForLoadState("networkidle");
     await shot(page, "21-tenant-vacated.png");
     const vacatedProfileText = await page.content();
     check("Test tenant vacate action works", vacatedProfileText.includes("Vacated"));
-    check("The deposit refund entered at vacate time shows on the Details card", vacatedProfileText.includes("5,000"));
+    check("The deposit refund entered at vacate time shows on the Details card", vacatedProfileText.includes("2,500"));
 
     // 18d. Correct the refund after the fact from the Details card's own edit
     // popover — the other real gap this fixes (a refund figure decided later,
     // e.g. after a move-out inspection, previously had nowhere to go).
     const depositCard = page.locator('.card', { has: page.locator('h2', { hasText: "Details" }) });
     await depositCard.locator('label[title="Edit deposit refund"]').click();
-    await depositCard.locator('form[action$="/edit-deposit-refund"] input[name="refundAmount"]').fill("4500");
+    await depositCard.locator('form[action$="/edit-deposit-refund"] input[name="refundAmount"]').fill("2400");
     await depositCard.locator('form[action$="/edit-deposit-refund"] button[title="Save"]').click();
     await page.waitForLoadState("networkidle");
-    check("Editing the deposit refund after vacating updates the figure shown", (await page.locator('.card', { has: page.locator('h2', { hasText: "Details" }) }).innerText()).includes("4,500"));
+    check("Editing the deposit refund after vacating updates the figure shown", (await page.locator('.card', { has: page.locator('h2', { hasText: "Details" }) }).innerText()).includes("2,400"));
 
-    // 18e. Once vacated, Edit/Vacate/Give notice are replaced by a Delete option
-    // (both on the profile page and as an icon on the Tenants list row) —
-    // deleting permanently removes the tenant's profile and billing history.
-    check("A vacated tenant's profile shows a Delete button instead of Edit/Vacate/Give notice",
-      (await page.locator('button:has-text("Delete")').count()) === 1 &&
-      (await page.locator('a:has-text("Edit")').count()) === 0 &&
-      (await page.locator('label[for="vacate-toggle"]').count()) === 0 &&
-      (await page.locator('label[for="notice-toggle"]').count()) === 0);
+    check("A vacated tenant's profile offers Archive", await page.getByRole("button", { name: "Archive", exact: true }).count() === 1);
 
     await page.goto(`${BASE}/tenants?status=vacated`);
-    await page.waitForLoadState("networkidle");
     const vacatedRow = page.locator(".card table tbody tr", { hasText: "Test Tenant E2E" });
-    check("Tenants list shows a Delete icon on a vacated tenant's row", (await vacatedRow.locator('button[title="Delete tenant"]').count()) === 1);
-
+    check("Vacated list offers Archive for the tenant", await vacatedRow.locator('button[title="Archive tenant"]').count() === 1);
     await page.goto(testTenantProfileUrl);
-    await page.waitForLoadState("networkidle");
     page.once("dialog", (d) => d.accept());
-    await page.click('button:has-text("Delete")');
-    await page.waitForLoadState("networkidle");
-    // No HTTP redirect here — the delete route renders the Vacated list directly in
-    // its response — so check the rendered page, not the URL (which stays at the
-    // POST target). And the flash banner itself names the tenant ("<name> deleted —
-    // …"), so "no longer appears" has to be scoped to an actual table row, not a
-    // whole-page text search that would always find it in that banner.
-    check("Deleting a vacated tenant shows a permanent-removal confirmation", (await page.content()).includes("permanently removed"));
-    check("The deleted tenant no longer appears as a row in the Vacated list", (await page.locator(".card table tbody tr", { hasText: "Test Tenant E2E" }).count()) === 0);
-
+    await page.getByRole("button", { name: "Archive", exact: true }).click();
+    await page.getByRole("status").waitFor();
+    check("Archiving removes the tenant from the Vacated list", await vacatedRow.count() === 0);
+    await page.goto(`${BASE}/tenants?status=archived`);
+    check("The tenant is available in Archived", await vacatedRow.count() === 1);
     await page.goto(testTenantProfileUrl);
-    await page.waitForLoadState("networkidle");
-    check("Visiting the deleted tenant's old profile URL now 404s", (await page.content()).includes("Not found"));
-    // The 404 above is a bare text response with no layout/sign-out form — back to
-    // a normal page before the Logout step below, which needs the real page chrome.
-    await page.goto(`${BASE}/dashboard`);
-    await page.waitForLoadState("networkidle");
+    check("The archived profile remains available", (await page.content()).includes("Test Tenant E2E"));
+
   }
 
   // 19. Logout
@@ -801,53 +920,27 @@ async function login(page) {
   await page.waitForLoadState("networkidle");
   check("Unauthenticated access to /dashboard redirects to /login", page.url().includes("/login"));
 
-  // 20b. "Remember me" auto-login: log in with the box checked, confirm the
-  // credentials land in localStorage, then confirm a fresh visit to /login
-  // auto-submits and lands on the dashboard with no typing at all.
-  await page.goto(`${BASE}/login`);
+  // Remove any credential left by the previous app version when the page loads.
+  await page.evaluate(() => localStorage.setItem("pgledger_remember", '{"email":"legacy@example.invalid","password":"synthetic-test-value"}'));
+  await page.reload();
+  check("Sign-in clears the legacy browser credential", await page.evaluate(() => localStorage.getItem("pgledger_remember")) === null);
+  check("Legacy credentials never fill or submit the form", page.url().endsWith("/login") &&
+    await page.locator('input[name="password"]').inputValue() === "");
+
   await page.fill('input[name="email"]', "owner@pgledger.local");
   await page.fill('input[name="password"]', "change-me-123");
   await page.check("#rememberMe");
   await page.click('button[type="submit"]');
   await page.waitForURL(`${BASE}/dashboard`);
-  const stored = await page.evaluate(() => localStorage.getItem("pgledger_remember"));
-  check("Remember me stores the credentials in localStorage on login", !!stored && JSON.parse(stored).email === "owner@pgledger.local");
+  const rememberedCookie = (await ctx.cookies()).find((cookie) => cookie.name === "pgl_session");
+  check("Remember me uses a persistent HttpOnly session cookie", rememberedCookie?.httpOnly &&
+    rememberedCookie.expires > Date.now() / 1000);
+  check("Remember me saves no password in local storage", await page.evaluate(() => localStorage.getItem("pgledger_remember")) === null);
 
-  // Explicit sign-out revokes the remembered login (standard "remember me" convention).
-  await page.click('button:has-text("Sign out")').catch(async () => {
-    await page.evaluate(() => { const f = document.querySelector('form[action="/logout"]'); if (f) f.submit(); });
-  });
-  await page.waitForLoadState("networkidle");
-  const storedAfterLogout = await page.evaluate(() => localStorage.getItem("pgledger_remember"));
-  check("Signing out clears the remembered credential", storedAfterLogout === null);
-
-  // Re-seed the stored credential manually (simulating a still-remembered device)
-  // and confirm a fresh visit to /login auto-submits straight to the dashboard.
-  await page.evaluate(() => localStorage.setItem("pgledger_remember", JSON.stringify({ email: "owner@pgledger.local", password: "change-me-123" })));
-  await page.goto(`${BASE}/login`);
-  await page.waitForURL(`${BASE}/dashboard`, { timeout: 5000 }).catch(() => {});
-  check("A stored 'remember me' credential auto-submits the login form on next visit", page.url() === `${BASE}/dashboard`, page.url());
-
-  // A failed auto-login (stale/wrong stored password) must clear localStorage
-  // rather than looping forever retrying the same bad credentials.
-  await page.click('button:has-text("Sign out")').catch(async () => {
-    await page.evaluate(() => { const f = document.querySelector('form[action="/logout"]'); if (f) f.submit(); });
-  });
-  await page.waitForLoadState("networkidle");
-  await page.evaluate(() => localStorage.setItem("pgledger_remember", JSON.stringify({ email: "owner@pgledger.local", password: "wrong-password" })));
-  await page.goto(`${BASE}/login`);
-  await page.waitForLoadState("networkidle");
-  check("A failed auto-login attempt lands back on the login page with an error", (await page.content()).includes("Incorrect"));
-  const storedAfterFail = await page.evaluate(() => localStorage.getItem("pgledger_remember"));
-  check("A failed login attempt clears the stored credential (no infinite retry loop)", storedAfterFail === null);
-
-  // Log back in — the block above this one deliberately ended on a failed login.
-  await page.goto(`${BASE}/login`);
-  await page.waitForLoadState("networkidle");
-  await page.fill('input[name="email"]', "owner@pgledger.local");
-  await page.fill('input[name="password"]', "change-me-123");
-  await page.click('button[type="submit"]');
-  await page.waitForURL(`${BASE}/dashboard`);
+  await page.click('button:has-text("Sign out")');
+  await page.waitForURL(`${BASE}/login`);
+  check("Signing out removes the remembered session", !(await ctx.cookies()).some((cookie) => cookie.name === "pgl_session"));
+  await login(page);
 
   check("Sidebar links to Users", await page.locator('.sidebar a[href="/users"]').count() === 1);
 
@@ -859,7 +952,7 @@ async function login(page) {
 
   await page.fill('form[action="/users"] input[name="name"]', "E2E Test Manager");
   await page.fill('form[action="/users"] input[name="email"]', "e2e-manager@pgledger.local");
-  await page.fill('form[action="/users"] input[name="password"]', "manager123");
+  await page.fill('form[action="/users"] input[name="password"]', "a synthetic manager password");
   await page.click('form[action="/users"] button[type="submit"]');
   await page.waitForLoadState("networkidle");
   await shot(page, "39-users-added.png");
@@ -868,7 +961,7 @@ async function login(page) {
   // Duplicate email is rejected with a clear message, not a raw DB error.
   await page.fill('form[action="/users"] input[name="name"]', "Duplicate Attempt");
   await page.fill('form[action="/users"] input[name="email"]', "e2e-manager@pgledger.local");
-  await page.fill('form[action="/users"] input[name="password"]', "whatever1");
+  await page.fill('form[action="/users"] input[name="password"]', "a synthetic duplicate password");
   await page.click('form[action="/users"] button[type="submit"]');
   await page.waitForLoadState("networkidle");
   check("Adding a login with a duplicate email is rejected with a clear error", (await page.content()).includes("already exists"));
@@ -886,6 +979,31 @@ async function login(page) {
   await page.waitForLoadState("networkidle");
   await shot(page, "40-users-after-delete.png");
   check("Removing a login takes it out of the list", !(await page.content()).includes("e2e-manager@pgledger.local"));
+
+  await page.locator('.sidebar a[href="/complaints"]').click();
+  const complaintForm = page.getByRole("form", { name: "Add complaint" });
+  const complaintRoom = complaintForm.getByLabel("Room number");
+  const complaintReporter = complaintForm.getByLabel("Reported by");
+  check("Complaints: a room is required before choosing a reporter", !(await complaintReporter.isEnabled()));
+  await complaintRoom.selectOption({ index: 1 });
+  const complaintRoomId = await complaintRoom.inputValue();
+  const reporterRooms = await complaintReporter.locator("option[data-room]").evaluateAll((options) =>
+    options.map((option) => option.dataset.room));
+  check("Complaints: only tenants from the selected room appear", reporterRooms.length > 0 &&
+    reporterRooms.every((room) => room === complaintRoomId));
+  await complaintReporter.selectOption({ index: 1 });
+  const complaintIssue = `Leaking tap in the bathroom ${Date.now()}`;
+  await complaintForm.getByLabel("Issue").fill(complaintIssue);
+  await complaintForm.getByRole("button", { name: "Save complaint" }).click();
+  const complaintRow = page.locator(".complaint-table tr", { hasText: complaintIssue });
+  await complaintRow.waitFor();
+  check("Complaints: new report starts at Not started", await complaintRow.locator(".pill").innerText() === "Not started");
+  for (const [value, label] of [["in_progress", "In progress"], ["done", "Done"]]) {
+    await complaintRow.getByRole("combobox").selectOption(value);
+    await complaintRow.getByRole("button", { name: "Update" }).click();
+    await page.waitForLoadState("domcontentloaded");
+    check(`Complaints: changing status to ${label} persists`, await complaintRow.locator(".pill").innerText() === label);
+  }
 
   // 22. Dashboard "Coming up" — the card itself, and its two panels' labels.
   // The "vacating this month" case is already covered back in step 18a,
@@ -922,27 +1040,52 @@ async function login(page) {
   check("Mobile: bottom-bar FAB opens Rent Collection", mpage.url().startsWith(`${BASE}/rent`));
   check("Mobile: rent table rows render as stacked cards (table head hidden)", !(await mpage.locator(".card table thead").first().isVisible()));
   check("Mobile: rent collection has no horizontal overflow", await noHOverflow(mpage));
+  const rentSheet = mpage.getByRole("dialog", { name: "Filters" });
+  const rentMonthLink = mpage.getByRole("link", { name: "Next month" });
+  const oldNextMonth = await rentMonthLink.getAttribute("href");
+  const mobileRentSearch = mpage.getByRole("searchbox", { name: "Tenant name or room number" });
+  await mobileRentSearch.fill("g02");
+  await mpage.getByRole("button", { name: "Filters", exact: true }).click();
+  await rentSheet.getByLabel("Floor", { exact: true }).selectOption(groundFloorId);
+  await rentSheet.getByLabel("Charge type").selectOption("daily");
+  await rentSheet.getByRole("button", { name: "Show results" }).click();
+  await mpage.waitForLoadState("networkidle");
+  const filteredNextMonth = new URL(await rentMonthLink.getAttribute("href"), BASE);
+  check("Mobile: rent month navigation retains both selected filters and the room search",
+    await mpage.getByRole("button", { name: "Filters (2)", exact: true }).isVisible() &&
+    filteredNextMonth.searchParams.get("billing") === "daily" &&
+    filteredNextMonth.searchParams.get("floorId") === groundFloorId &&
+    filteredNextMonth.searchParams.get("q") === "g02");
+  await mpage.getByRole("button", { name: "Filters (2)", exact: true }).click();
+  await rentSheet.getByRole("link", { name: "Reset", exact: true }).click();
+  await mpage.waitForLoadState("networkidle");
+  check("Mobile: resetting filters preserves room search", new URL(mpage.url()).searchParams.get("q") === "g02");
+  await mpage.getByRole("link", { name: "Clear search" }).click();
+  await mpage.waitForLoadState("networkidle");
+  check("Mobile: reset keeps the visible rent month", await rentMonthLink.getAttribute("href") === oldNextMonth);
 
-  // Mobile card-identity treatment: the tenant name renders as a bold header at
-  // the top of the card, and the now-redundant separate Room column is hidden.
-  const mRentFirstRow = mpage.locator(".card table").first().locator("tbody tr").first();
-  check("Mobile: rent collection card shows the tenant name as a bold header with Room hidden separately", await mRentFirstRow.locator(".card-id").isVisible() && !(await mRentFirstRow.locator("td.hide-mobile").isVisible()));
+  const mobileRentCards = mpage.locator(".rent-cards .rcard");
+  const mobileTenantName = (await mobileRentCards.first().locator(".rcard-name").innerText()).trim();
+  await mobileRentSearch.fill(mobileTenantName.toLowerCase());
+  await mpage.getByRole("button", { name: "Search", exact: true }).click();
+  await mpage.waitForLoadState("networkidle");
+  const mobileMatches = await mobileRentCards.locator(".rcard-name").allInnerTexts();
+  check("Mobile: rent search matches a tenant name", mobileMatches.length > 0 &&
+    mobileMatches.every((name) => name.trim() === mobileTenantName));
+  await mpage.getByRole("link", { name: "Clear search" }).click();
+  await mpage.waitForLoadState("networkidle");
+  check("Mobile: the rent card shows the tenant name, room and amounts",
+    await mobileRentCards.first().locator(".rcard-name").isVisible() &&
+    await mobileRentCards.first().locator(".rcard-sub").isVisible() &&
+    await mobileRentCards.first().locator(".rcard-figs").isVisible());
 
-  const mOverdueRow = mpage.locator(".card table").first().locator("tbody tr", { hasText: "Overdue" }).first();
-  check("Mobile: an overdue row shows Pay/Waive icons and an Edit pencil", await mOverdueRow.locator('label[title="Record a payment"]').isVisible() && await mOverdueRow.locator('label[title="Edit amount"]').isVisible());
-
-  const mExpectedInlineEdit = mOverdueRow.locator('.inline-edit', { has: mpage.locator('label[title="Edit amount"]') });
-  await mExpectedInlineEdit.locator('label[title="Edit amount"]').click();
-  await shot(mpage, "24-mobile-edit-inline.png");
-  check("Mobile: inline edit input appears in place on tap", await mExpectedInlineEdit.locator('.ie-form input[name="amount"]').isVisible());
-
-  await mOverdueRow.locator('label[title="Cancel"]').first().click();
+  const mOverdueRow = mobileRentCards.filter({ hasText: "Overdue" }).first();
+  check("Mobile: an overdue rent card shows payment and waiver actions",
+    await mOverdueRow.locator('label[title="Record a payment"]').isVisible() &&
+    await mOverdueRow.locator('label[title="Waive this due"]').isVisible());
   await mOverdueRow.locator('label[title="Record a payment"]').click();
   await shot(mpage, "25-mobile-pay-popover.png");
   check("Mobile: Pay popover opens without breaking the layout", await mOverdueRow.locator('.ie-form.popover select[name="mode"]').isVisible());
-  // Scoped to .ie-form.popover specifically — the Expected cell's Edit-amount
-  // inline-edit also has a (currently hidden) "Cancel" label with the same
-  // title, and an unscoped locator would resolve to that invisible one instead.
   await mOverdueRow.locator('.ie-form.popover label[title="Cancel"]').first().click();
 
   // Floors & Rooms — the "+ Add room" / "+ Add floor" details-popovers reflow
@@ -961,6 +1104,23 @@ async function login(page) {
   await mpage.waitForLoadState("networkidle");
   await shot(mpage, "29-mobile-tenants.png");
   check("Mobile: tenants list has no horizontal overflow", await noHOverflow(mpage));
+  const tenantSheet = mpage.getByRole("dialog", { name: "Filters" });
+  await mpage.getByRole("searchbox", { name: "Search tenants" }).fill("g02");
+  await mpage.getByRole("button", { name: "Filters", exact: true }).click();
+  check("Mobile: the tenant filters open in a modal sheet", await tenantSheet.isVisible());
+  await tenantSheet.getByLabel("Floor", { exact: true }).selectOption(groundFloorId);
+  await tenantSheet.getByLabel("Stay type").selectOption("monthly");
+  await tenantSheet.getByRole("button", { name: "Show results" }).click();
+  await mpage.waitForLoadState("networkidle");
+  check("Mobile: applying filters preserves the search and shows a filter count",
+    await mpage.getByRole("button", { name: "Filters (2)", exact: true }).isVisible() &&
+    new URL(mpage.url()).searchParams.get("q") === "g02");
+  await mpage.getByRole("button", { name: "Filters (2)", exact: true }).click();
+  await tenantSheet.getByRole("link", { name: "Reset", exact: true }).click();
+  await mpage.waitForLoadState("networkidle");
+  check("Mobile: reset clears filters while preserving search",
+    await mpage.getByRole("button", { name: "Filters", exact: true }).isVisible() &&
+    new URL(mpage.url()).searchParams.get("q") === "g02");
   check("Mobile: tenants list renders as stacked cards", !(await mpage.locator(".card table thead").first().isVisible()));
   const mTenantFirstRow = mpage.locator(".card table").first().locator("tbody tr").first();
   check("Mobile: tenants list card shows the tenant name as a bold header with Room hidden separately", await mTenantFirstRow.locator(".card-id").isVisible() && !(await mTenantFirstRow.locator("td.hide-mobile").isVisible()));
@@ -1007,7 +1167,8 @@ async function login(page) {
     setTimeout(res, 500);
   }));
   await shot(mpage, "26-mobile-drawer-open.png");
-  check("Mobile: 'More' opens the full pages drawer listing all 6 pages", await mpage.locator(".drawer-item").count() === 6 && await mpage.locator(".drawer-panel").isVisible());
+  check("Mobile: 'More' opens the pages drawer with Complaints", await mpage.locator(".drawer-panel").isVisible() &&
+    await mpage.locator('.drawer-item[href="/complaints"]').count() === 1);
   check("Mobile: drawer highlights the current page (Dashboard)", (await mpage.locator(".drawer-item.active").innerText()).includes("Dashboard"));
 
   await mpage.locator(".drawer-item", { hasText: "Expenses" }).click();
@@ -1028,9 +1189,13 @@ async function login(page) {
   }));
   check("Mobile: tapping the dark overlay closes the drawer again", !(await mpage.locator("#pages-drawer").isChecked()));
 
-  // The new Users link lives in the drawer footer, not the drawer-item list
-  // itself (kept the 6-page drawer test above untouched) — confirm it's
-  // there, then a quick overflow pass on the Users page itself.
+  await mpage.goto(`${BASE}/complaints`);
+  check("Mobile: complaint form and reports fit", await noHOverflow(mpage) &&
+    await mpage.getByRole("form", { name: "Add complaint" }).isVisible() &&
+    await mpage.getByText(complaintIssue, { exact: true }).isVisible());
+
+  // The Users link lives in the drawer footer. Confirm it's there, then
+  // check the Users page for overflow.
   await mpage.locator('label[for="pages-drawer"].bbitem').click();
   await mpage.locator(".drawer-panel").evaluate((el) => new Promise((res) => {
     el.addEventListener("transitionend", res, { once: true });

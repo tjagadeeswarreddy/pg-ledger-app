@@ -27,7 +27,7 @@ export async function usersPage(currentUserId) {
           <label class="field"><span>Name</span><input name="name" required></label>
           <label class="field"><span>Email</span><input type="email" name="email" required></label>
         </div>
-        <label class="field"><span>Password</span><input type="password" name="password" minlength="6" required></label>
+        <label class="field"><span>Password</span><input type="password" name="password" minlength="15" autocomplete="new-password" required></label>
         <div style="font-size:12px;color:var(--ink-faint);">
           Give this to whoever should have their own sign-in — a manager or a
           family member helping run the place. There's no public sign-up

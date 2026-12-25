@@ -1,20 +1,19 @@
 import { money, pill, escapeHtml } from "../render.js";
 import * as repo from "../repo.js";
+import { checkoutWindow, checkoutWindowDays, ledgerDate, reportMonth } from "../period.js";
 
 export async function dashboardPage() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth() + 1;
-  const monthName = now.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+  const today = ledgerDate();
+  const period = reportMonth(today.slice(0, 7));
+  const [year, month] = period.month.split("-").map(Number);
 
-  await repo.ensureChargesForMonth(year, month);
+  await repo.ensureChargesForMonth(year, month, { catchUp: true });
 
-  const emptyRooms = await repo.getEmptyRooms();
-  const kpis = await repo.dashboardKpis(year, month);
-  const floors = await repo.floorPerformance(year, month);
-  const payments = await repo.recentPayments(6);
-  const upcoming = await repo.upcomingDues(3);
-  const onNotice = await repo.tenantsOnNotice();
+  const [emptyRooms, floors, payments, upcoming, onNotice, rentActions] = await Promise.all([
+    repo.getEmptyRooms(), repo.floorPerformance(year, month), repo.recentPayments(6),
+    repo.upcomingDues(3), repo.tenantsOnNotice(), repo.rentActionCounts(today),
+  ]);
+  const kpis = await repo.dashboardKpis(year, month, floors);
 
   const pct = kpis.expected ? Math.round((kpis.collected / kpis.expected) * 100) : 0;
 
@@ -28,7 +27,7 @@ export async function dashboardPage() {
     const barPct = exp ? Math.min(100, Math.round((act / exp) * 100)) : 0;
     const barColor = out === 0 ? "var(--good)" : (act / (exp || 1) > 0.75 ? "var(--warn)" : "var(--bad)");
     return `<tr>
-      <td data-label="Floor">${f.name}</td>
+      <td data-label="Floor"><a href="/rent?year=${year}&amp;month=${month}&amp;floorId=${f.id}">${escapeHtml(f.name)}</a></td>
       <td data-label="Collected"><div class="barbg"><div class="barfill" style="width:${barPct}%;background:${barColor};"></div></div></td>
       <td class="num" data-label="Expected">${money(exp)}</td>
       <td class="num" data-label="Actual">${money(act)}</td>
@@ -75,42 +74,71 @@ export async function dashboardPage() {
 
   const paymentRows = payments.length ? payments.map((p) => `
     <div style="display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line);">
-      <div><div style="font-size:13px;font-weight:500;">${p.full_name}</div><div class="lbl">Room ${p.room_no} · ${p.account_name}</div></div>
+      <div><div style="font-size:13px;font-weight:500;">${escapeHtml(p.full_name)}</div><div class="lbl">Room ${escapeHtml(p.room_no)} · ${escapeHtml(p.account_name)}${p.charge_type === "deposit" ? " · Deposit" : ""}</div></div>
       <div style="text-align:right;"><div class="mono" style="font-size:13px;">${money(p.amount)}</div><div class="lbl">${p.pay_date}</div></div>
     </div>`).join("") : `<div style="color:var(--ink-faint);font-size:13px;padding:8px 0;">No payments recorded yet this month.</div>`;
 
   // Filter to show only vacant beds (empty_beds > 0)
   const vacantBeds = emptyRooms.filter((r) => r.empty_beds > 0);
+  const vacantBedCount = vacantBeds.reduce((sum, room) => sum + Number(room.empty_beds), 0);
+  const checkout = checkoutWindow(today);
+  const checkoutCount = onNotice.filter((tenant) =>
+    tenant.expected_vacate_date >= checkout.start && tenant.expected_vacate_date < checkout.end).length;
+  const todayLabel = new Date(`${today}T00:00:00Z`).toLocaleDateString("en-IN", {
+    weekday: "short", day: "numeric", month: "short", timeZone: "UTC",
+  });
+  const todayLinks = [
+    { label: "Overdue rent", count: rentActions.overdue, href: "/rent?due=overdue&billing=rent", tone: "bad", detail: "Unpaid rent past due" },
+    { label: "Due today", count: rentActions.today, href: "/rent?due=today", tone: "warn", detail: "Unpaid charges due today" },
+    { label: "Upcoming checkouts", count: checkoutCount, href: "/tenants?checkout=upcoming", tone: "neutral", detail: `Next ${checkoutWindowDays} days` },
+    { label: "Vacant beds", count: vacantBedCount, href: "/floors?availability=available", tone: "good", detail: "Across active rooms" },
+  ];
 
   const body = `
     <div class="toolbar">
       <div>
         <h1>Dashboard</h1>
-        <div class="lbl" style="margin-top:3px;">${monthName}</div>
+        <div class="lbl" style="margin-top:3px;">${period.label}</div>
       </div>
       <a class="btn primary" href="/rent">Go to Rent Collection</a>
     </div>
 
-    <div class="grid4" style="margin-bottom:20px;">
+    <section class="card today-panel" aria-labelledby="today-heading">
+      <div class="today-heading">
+        <h2 id="today-heading">Today</h2>
+        <time datetime="${today}">${todayLabel}</time>
+      </div>
+      <div class="today-links">
+        ${todayLinks.map(({ label, count, href, tone, detail }) => `
+          <a class="today-link today-link-${tone}" href="${href}">
+            <span class="today-link-label">${label}</span>
+            <span class="today-link-count mono">${count}</span>
+            <span class="today-link-detail">${detail}</span>
+            <span class="today-link-arrow" aria-hidden="true">→</span>
+          </a>`).join("")}
+      </div>
+    </section>
+
+    <div class="grid4 dashboard-kpis" style="margin-bottom:20px;">
       <div class="card" style="padding:16px 18px;">
-        <div class="lbl">Collected — this month</div>
-        <div class="mono" style="font-size:23px;font-weight:600;margin-top:8px;">${money(kpis.collected)}</div>
+        <div class="lbl">Collected against this month</div>
+        <div class="mono" style="font-weight:600;margin-top:8px;">${money(kpis.collected)}</div>
         <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;">of ${money(kpis.expected)} · ${pct}%</div>
       </div>
       <div class="card" style="padding:16px 18px;">
-        <div class="lbl">Outstanding</div>
-        <div class="mono" style="font-size:23px;font-weight:600;margin-top:8px;color:var(--bad);">${money(kpis.outstanding)}</div>
+        <div class="lbl">Outstanding on billed rent</div>
+        <div class="mono" style="font-weight:600;margin-top:8px;color:var(--bad);">${money(kpis.outstanding)}</div>
         <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;">${kpis.overdueCount} tenants overdue</div>
       </div>
       <div class="card" style="padding:16px 18px;">
         <div class="lbl">Occupancy</div>
-        <div class="mono" style="font-size:23px;font-weight:600;margin-top:8px;">${kpis.occupied} / ${kpis.totalBeds}</div>
-        <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;">${kpis.totalBeds - kpis.occupied} beds vacant</div>
+        <div class="mono" style="font-weight:600;margin-top:8px;">${kpis.occupied} / ${kpis.totalBeds}</div>
+        <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;"><a href="/floors?availability=available">${kpis.totalBeds - kpis.occupied} beds vacant</a></div>
       </div>
       <div class="card" style="padding:16px 18px;">
-        <div class="lbl">Across accounts</div>
-        <div class="mono" style="font-size:23px;font-weight:600;margin-top:8px;">${money(kpis.accountsTotal)}</div>
-        <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;"><a href="/accounts">view accounts</a></div>
+        <div class="lbl">Income received this month</div>
+        <div class="mono" style="font-weight:600;margin-top:8px;">${money(kpis.receipts)}</div>
+        <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;"><a href="/accounts?month=${period.month}">View by account</a></div>
       </div>
     </div>
 
@@ -131,7 +159,7 @@ export async function dashboardPage() {
     <div class="stack-row">
       <div class="card" style="flex:1.5;padding:18px 20px;">
         <h2>Floor performance</h2>
-        <table class="responsive">
+        <table class="responsive floor-performance">
           <thead><tr><th>Floor</th><th>Collected</th><th class="num">Expected</th><th class="num">Actual</th><th class="num">Difference</th></tr></thead>
           <tbody>${floorRows}${totalsRow}</tbody>
         </table>
@@ -142,21 +170,16 @@ export async function dashboardPage() {
       </div>
     </div>
 
-    <div class="card" style="padding:12px 14px;margin-top:20px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <h3 style="margin:0;font-size:14px;">Vacant Beds${vacantBeds.length ? ` (${vacantBeds.length})` : ""}</h3>
-        <button onclick="toggleVacantBeds()" style="background:none;border:none;cursor:pointer;color:var(--ink-soft);font-size:14px;padding:4px 8px;">
-          <span id="vacant-toggle-icon">−</span>
-        </button>
-      </div>
-      <div id="vacant-beds-content" style="margin-top:10px;">
+    <details class="card" style="padding:12px 14px;margin-top:20px;">
+      <summary style="font-size:14px;font-weight:600;cursor:pointer;">Vacant beds (${vacantBedCount})</summary>
+      <div style="margin-top:10px;">
         ${vacantBeds.length ? `
           <table class="responsive" style="font-size:12px;">
             <thead><tr><th>Floor</th><th>Room</th><th class="num">Empty</th><th class="num">Rent</th></tr></thead>
             <tbody>
               ${vacantBeds.map((r) => `<tr>
                 <td data-label="Floor">${escapeHtml(r.floor_name)}</td>
-                <td data-label="Room">${escapeHtml(r.room_no)}</td>
+                <td data-label="Room"><a href="/tenants?roomId=${r.id}">${escapeHtml(r.room_no)}</a></td>
                 <td class="num" data-label="Empty">${r.empty_beds}/${r.sharing_type}</td>
                 <td class="num" data-label="Rent">${money(r.default_rent)}</td>
               </tr>`).join("")}
@@ -164,24 +187,7 @@ export async function dashboardPage() {
           </table>
         ` : `<div style="color:var(--ink-faint);font-size:12px;">All beds are occupied!</div>`}
       </div>
-    </div>
-
-    <script>
-      function toggleVacantBeds() {
-        const content = document.getElementById('vacant-beds-content');
-        const icon = document.getElementById('vacant-toggle-icon');
-        const isHidden = content.style.display === 'none';
-        content.style.display = isHidden ? 'block' : 'none';
-        icon.textContent = isHidden ? '−' : '+';
-        localStorage.setItem('vacantBedsCollapsed', isHidden ? '0' : '1');
-      }
-
-      // Load saved state
-      if (localStorage.getItem('vacantBedsCollapsed') === '1') {
-        document.getElementById('vacant-beds-content').style.display = 'none';
-        document.getElementById('vacant-toggle-icon').textContent = '+';
-      }
-    </script>
+    </details>
   `;
   return body;
 }

@@ -1,17 +1,38 @@
-import { money, escapeHtml, icon, ICON } from "../render.js";
+import { money, escapeHtml, icon, ICON, pill } from "../render.js";
 import * as repo from "../repo.js";
 
-export async function floorsPage() {
+export async function floorsPage({ availability } = {}) {
   const floors = await repo.listFloors();
   const rooms = await repo.listRoomsWithOccupancy();
 
   const roomsByFloor = {};
   for (const r of rooms) { (roomsByFloor[r.floor_id] ||= []).push(r); }
 
+  availability = ["available", "full", "inactive"].includes(availability) ? availability : "";
+  const activeRooms = rooms.filter((r) => r.status === "active");
+  const capacity = activeRooms.reduce((sum, r) => sum + Number(r.sharing_type), 0);
+  const occupied = activeRooms.reduce((sum, r) => sum + Number(r.occupied), 0);
+  const filterTabs = [["", "All rooms"], ["available", "Beds available"], ["full", "Full"], ["inactive", "Inactive"]].map(([value, label]) =>
+    `<a href="/floors${value ? `?availability=${value}` : ""}" class="${value === availability ? "active" : ""}">${label}</a>`
+  ).join("");
   const floorBlocks = floors.map((f) => {
     const frooms = roomsByFloor[f.id] || [];
-    const roomRows = frooms.map((r) => {
+    const visible = frooms.filter((r) => {
+      if (!availability) return true;
+      if (availability === "inactive") return r.status !== "active";
+      if (r.status !== "active") return false;
+      const hasVacancy = Number(r.occupied) < Number(r.sharing_type);
+      return availability === "available" ? hasVacancy : !hasVacancy;
+    });
+    if (availability && !visible.length) return "";
+    const floorVacancy = frooms.filter((r) => r.status === "active")
+      .reduce((sum, r) => sum + Math.max(Number(r.sharing_type) - Number(r.occupied), 0), 0);
+    const roomRows = visible.map((r) => {
       const cb = `room-edit-${r.id}`;
+      const vacancy = Math.max(Number(r.sharing_type) - Number(r.occupied), 0);
+      const availabilityPill = r.status !== "active" ? pill("Inactive", "neutral")
+        : vacancy ? pill(`${vacancy} bed${vacancy === 1 ? "" : "s"} available`, "good")
+        : pill("Full", "neutral");
       const shareOptions = [1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(r.sharing_type) === n ? "selected" : ""}>${n}</option>`).join("");
       const deleteOrReactivate = r.status === "active"
         ? `<form method="post" action="/floors/rooms/${r.id}/delete" onsubmit="return confirm('Delete room ${escapeHtml(r.room_no)}? If it has any tenant history it will be marked inactive instead of removed.');" style="display:inline;">
@@ -22,11 +43,11 @@ export async function floorsPage() {
            </form>`;
       return `
       <tr>
-        <td class="mono" data-label="Room"><a href="/tenants?status=all&roomId=${r.id}" title="View tenants in this room" style="color:inherit;">${escapeHtml(r.room_no)}</a></td>
-        <td data-label="Sharing">${r.sharing_type}-sharing</td>
+        <td class="mono card-id-cell" data-label="Room"><a class="card-id" href="/tenants?status=all&roomId=${r.id}" title="View tenants in this room" style="color:inherit;">${escapeHtml(r.room_no)}</a></td>
+        <td data-label="Sharing" class="hide-mobile">${r.sharing_type}-sharing</td>
         <td class="num" data-label="Rent / bed">${money(r.default_rent)}</td>
         <td class="num" data-label="Occupied">${r.occupied} / ${r.sharing_type}</td>
-        <td data-label="">${r.status === "active" ? "" : `<span class="pill" style="background:var(--warn-tint);color:var(--warn);">${escapeHtml(r.status)}</span>`}</td>
+        <td data-label="Availability">${availabilityPill}</td>
         <td data-label="">
           <div class="inline-edit">
             <input type="checkbox" id="${cb}" class="ie-toggle">
@@ -62,7 +83,7 @@ export async function floorsPage() {
           <div class="inline-edit" style="display:flex;align-items:center;gap:6px;">
             <input type="checkbox" id="${floorCb}" class="ie-toggle">
             <span class="ie-view" style="display:flex;align-items:center;gap:6px;">
-              <h2 style="margin:0;">${escapeHtml(f.name)}</h2>
+              <h2 style="margin:0;">${escapeHtml(f.name)}</h2><small>${floorVacancy} available</small>
               <label for="${floorCb}" class="icon-btn ghost" title="Edit floor">${icon(ICON.pencil, 13)}</label>
               ${floorDeleteBtn}
             </span>
@@ -89,8 +110,8 @@ export async function floorsPage() {
             </form>
           </details>
         </div>
-        <table class="responsive">
-          <thead><tr><th>Room</th><th>Sharing</th><th class="num">Rent / bed</th><th class="num">Occupied</th><th></th><th></th></tr></thead>
+        <table class="responsive room-table">
+          <thead><tr><th>Room</th><th class="hide-mobile">Sharing</th><th class="num">Rent / bed</th><th class="num">Occupied</th><th>Availability</th><th></th></tr></thead>
           <tbody>${roomRows || `<tr><td colspan="6" style="color:var(--ink-faint);">No rooms yet on this floor.</td></tr>`}</tbody>
         </table>
       </div>`;
@@ -107,6 +128,8 @@ export async function floorsPage() {
         </form>
       </details>
     </div>
-    ${floorBlocks}
+    <div class="property-capacity card"><strong>${occupied} occupied</strong> <span>${Math.max(capacity - occupied, 0)} available · ${capacity} active beds</span></div>
+    <div class="tabs" aria-label="Room availability">${filterTabs}</div>
+    ${floorBlocks || '<div class="card" style="padding:16px;">No rooms match this availability filter.</div>'}
   `;
 }

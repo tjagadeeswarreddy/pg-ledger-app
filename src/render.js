@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 export function escapeHtml(s) {
   if (s === null || s === undefined) return "";
   return String(s)
@@ -34,6 +36,8 @@ export function pill(label, kind) {
   return `<span class="pill" style="background:${bg};color:${fg};">${escapeHtml(label)}</span>`;
 }
 
+const clearLegacyCredentials = `<script>try { localStorage.removeItem("pgledger_remember"); } catch {}</script>`;
+
 const NAV = [
   { href: "/dashboard", label: "Dashboard" },
   { href: "/floors", label: "Floors & Rooms" },
@@ -41,6 +45,7 @@ const NAV = [
   { href: "/rent", label: "Rent Collection" },
   { href: "/accounts", label: "Accounts" },
   { href: "/expenses", label: "Expenses" },
+  { href: "/complaints", label: "Complaints" },
 ];
 
 const ICONS = {
@@ -50,6 +55,7 @@ const ICONS = {
   "/rent": '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/><path d="M7 15h4"/>',
   "/accounts": '<path d="M4 7a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v2h-3a3 3 0 0 0 0 6h3v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="16.3" cy="12" r="0.9" fill="currentColor" stroke="none"/>',
   "/expenses": '<path d="M6 3h12v18l-2.5-1.6L13 21l-2.5-1.6L8 21l-2-18Z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+  "/complaints": '<path d="M20 14a2 2 0 0 1-2 2H9l-5 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/><path d="M8 8h8M8 12h5"/>',
 };
 
 const MORE_ICON = '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>';
@@ -139,6 +145,121 @@ export function waLink(phone) {
   return `https://wa.me/${digits.length === 10 ? "91" + digits : digits}`;
 }
 
+export function requestIdField() {
+  return `<input type="hidden" name="requestId" value="${randomUUID()}">`;
+}
+
+export function monthFilter(path, period, filters = {}) {
+  const params = Object.entries(filters).filter(([, value]) => value != null && value !== "");
+  const href = (month) => `${path}?${new URLSearchParams([...params, ["month", month]])}`;
+  return `
+    <form method="get" action="${path}" class="month-filter" aria-label="Filter by month">
+      ${params.map(([key, value]) => `<input type="hidden" name="${key}" value="${escapeHtml(String(value))}">`).join("")}
+      <a class="btn small" href="${escapeHtml(href(period.previous))}" aria-label="Previous month">← Prev</a>
+      <label class="field"><span>Month</span><input type="month" name="month" value="${period.month}" placeholder="YYYY-MM" required></label>
+      <button class="btn small" type="submit">View month</button>
+      <a class="btn small" href="${escapeHtml(href(period.next))}" aria-label="Next month">Next →</a>
+    </form>`;
+}
+
+export function compactFilterBar({
+  path, fields, context = {}, search, leading = "",
+  searchLabel = "Search tenants", searchPlaceholder = "Name, phone, or room",
+}) {
+  const applied = Object.fromEntries(fields.map(({ name, value }) => [name, value]));
+  const count = fields.filter(({ value, defaultValue = "" }) => value !== defaultValue).length;
+  const entries = (values) => Object.entries(values).filter(([, value]) => value != null && value !== "");
+  const hidden = (values) => entries(values).map(([name, value]) =>
+    `<input type="hidden" name="${name}" value="${escapeHtml(String(value))}">`).join("");
+  const href = (values) => {
+    const query = new URLSearchParams(entries(values)).toString();
+    return escapeHtml(path + (query ? `?${query}` : ""));
+  };
+  const choices = fields.map(({ name, label, value, options }) => `
+    <label class="field">
+      <span>${label}</span>
+      <select name="${name}">
+        ${options.map(([option, caption]) =>
+          `<option value="${escapeHtml(String(option))}" ${value === String(option) ? "selected" : ""}>${escapeHtml(caption)}</option>`).join("")}
+      </select>
+    </label>`).join("");
+  const searchValue = escapeHtml(search || "");
+  const searchField = search == null ? "" : `
+    <div class="compact-filter-search">
+      <label class="field">
+        <span>${escapeHtml(searchLabel)}</span>
+        <input type="search" name="q" value="${searchValue}" placeholder="${escapeHtml(searchPlaceholder)}"${search ? ' class="has-clear"' : ""}>
+      </label>
+      ${search ? `<a class="compact-filter-clear-search" href="${href({ ...context, ...applied })}" aria-label="Clear search" title="Clear search">×</a>` : ""}
+    </div>`;
+  const resetHref = href({ ...context, q: search });
+
+  return `
+    <div class="compact-filters" id="compact-filters">
+      <form class="compact-filter-desktop" method="get" action="${path}" aria-label="Filter results">
+        ${hidden(context)}
+        ${leading}${searchField}${choices}
+        <button type="submit" class="btn">Show results</button>
+        ${count ? `<a class="linkbtn" href="${resetHref}" aria-label="Reset filters" data-filter-reset>Reset</a>` : ""}
+      </form>
+      <div class="compact-filter-mobile${leading && search != null ? " compact-filter-mobile-with-month" : ""}">
+        ${leading}
+        ${search == null ? "" : `
+          <form class="compact-filter-mobile-search" method="get" action="${path}" aria-label="${escapeHtml(searchLabel)}">
+            ${hidden({ ...context, ...applied })}
+            ${searchField}
+            <button type="submit" class="btn compact-filter-submit" aria-label="Search" title="Search">
+              ${icon('<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/>', 16)}
+            </button>
+          </form>`}
+        <button type="button" class="btn compact-filter-open" aria-haspopup="dialog" aria-controls="results-filter-sheet" data-filter-open>
+          Filters${count ? ` (${count})` : ""}
+        </button>
+      </div>
+      <dialog class="compact-filter-sheet" id="results-filter-sheet" aria-labelledby="filter-sheet-title">
+        <form method="get" action="${path}">
+          ${hidden(context)}
+          ${search == null ? "" : `<input type="hidden" name="q" value="${searchValue}">`}
+          <div class="compact-filter-sheet-head">
+            <h2 id="filter-sheet-title">Filters</h2>
+            <button type="button" class="btn compact-filter-clear" aria-label="Close filters" data-filter-close>×</button>
+          </div>
+          <div class="compact-filter-sheet-fields">${choices}</div>
+          <div class="compact-filter-sheet-actions">
+            <a class="btn" href="${resetHref}" data-filter-reset>Reset</a>
+            <button type="submit" class="btn primary">Show results</button>
+          </div>
+        </form>
+      </dialog>
+    </div>
+    <script>
+      (() => {
+        const filters = document.getElementById("compact-filters");
+        const sheet = filters.querySelector("dialog");
+        const mobileSearch = filters.querySelector(".compact-filter-mobile-search input[type=search]");
+        filters.querySelector("[data-filter-open]").addEventListener("click", () => {
+          sheet.querySelector("form").reset();
+          if (mobileSearch) sheet.querySelector("input[name=q]").value = mobileSearch.value;
+          sheet.showModal();
+        });
+        filters.querySelector("[data-filter-close]").addEventListener("click", () => sheet.close());
+        filters.querySelectorAll("[data-filter-reset]").forEach((link) => {
+          link.addEventListener("click", () => {
+            const search = link.closest("form").querySelector("input[name=q]");
+            if (!search) return;
+            const target = new URL(link.href);
+            if (search.value) target.searchParams.set("q", search.value);
+            else target.searchParams.delete("q");
+            link.href = target.href;
+          });
+        });
+        window.matchMedia("(max-width: 960px)").addEventListener("change", (event) => {
+          if (!event.matches && sheet.open) sheet.close();
+        });
+      })();
+    </script>`;
+}
+
 const WHATSAPP_ICON_PATH = '<path d="M20.5 11.5c0 4.7-3.8 8.5-8.5 8.5-1.5 0-2.9-.4-4.1-1.1L3 20l1.2-4.7A8.5 8.5 0 1 1 20.5 11.5Z"/><path d="M8.5 9c.2-.5.4-.7.9-.7h.6c.3 0 .5.1.6.4.2.5.6 1.5.7 1.7.1.2.1.4 0 .6-.1.2-.2.3-.4.5-.2.2-.3.3-.1.6.3.5 1 1.4 1.9 2.1 1.1.9 2 1.2 2.4 1.4.3.1.5.1.7-.1.2-.2.6-.7.8-1 .2-.2.4-.2.6-.1l1.5.7c.2.1.4.2.4.4.1.4 0 1-.3 1.5-.4.6-1.4 1-2.1 1-.6 0-2-.2-3.9-1.7-2.2-1.8-2.9-3.7-3-4.2-.1-.3-.5-1.1-.5-1.7 0-.5.2-.9.4-1.1Z"/>';
 
 // A small green WhatsApp icon next to a phone number — opens a wa.me chat
@@ -156,7 +277,7 @@ export function whatsappLink(phone) {
 // side drawer (see pagesDrawer below), the same list of pages the desktop
 // sidebar shows.
 function bottomBar(active) {
-  const moreActive = active === "/floors" || active === "/expenses";
+  const moreActive = active === "/floors" || active === "/expenses" || active === "/complaints";
   return `
   <nav class="bottombar">
     <a class="bbitem${active === "/dashboard" ? " active" : ""}" href="/dashboard">${svgIcon(ICONS["/dashboard"])}<span>Home</span></a>
@@ -195,7 +316,7 @@ function pagesDrawer(active, user) {
       <div style="display:flex;gap:14px;margin-bottom:10px;">
         <a href="/users" style="font-size:12.5px;color:var(--ink-soft);">Users</a>
       </div>
-      <form method="post" action="/logout" onsubmit="try{localStorage.removeItem('pgledger_remember');}catch(e){}"><button type="submit" class="linkbtn">Sign out</button></form>
+      <form method="post" action="/logout"><button type="submit" class="linkbtn">Sign out</button></form>
     </div>
   </div>`;
 }
@@ -214,6 +335,7 @@ export function layout({ title, active, user, body, flash }) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+${clearLegacyCredentials}
 <title>${escapeHtml(title)} · PG Ledger</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>${BASE_CSS}</style>
@@ -233,13 +355,13 @@ export function layout({ title, active, user, body, flash }) {
       <div style="display:flex;gap:10px;margin-top:6px;">
         <a href="/users" style="font-size:11.5px;color:var(--ink-soft);text-decoration:none;">Users</a>
       </div>
-      <form method="post" action="/logout" style="margin-top:6px;" onsubmit="try{localStorage.removeItem('pgledger_remember');}catch(e){}">
+      <form method="post" action="/logout" style="margin-top:6px;">
         <button type="submit" class="linkbtn">Sign out</button>
       </form>
     </div>
   </div>
   <div class="main">
-    ${flash ? `<div class="flash ${flash.kind || "good"}">${escapeHtml(flash.text)}</div>` : ""}
+    ${flash ? `<div class="flash ${flash.kind || "good"}" role="${flash.kind === "bad" ? "alert" : "status"}">${escapeHtml(flash.text)}</div>` : ""}
     ${body}
   </div>
 </div>
@@ -255,6 +377,7 @@ export function loginPage({ error } = {}) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+${clearLegacyCredentials}
 <title>Sign in · PG Ledger</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>${BASE_CSS}
@@ -274,8 +397,8 @@ export function loginPage({ error } = {}) {
       </div>
       ${error ? `<div class="flash bad" style="margin-bottom:14px;">${escapeHtml(error)}</div>` : ""}
       <form method="post" action="/login" id="loginForm" style="display:flex;flex-direction:column;gap:12px;">
-        <label class="field"><span>Email</span><input type="email" name="email" id="loginEmail" required autofocus></label>
-        <label class="field"><span>Password</span><input type="password" name="password" id="loginPassword" required></label>
+        <label class="field"><span>Email</span><input type="email" name="email" autocomplete="username" required autofocus></label>
+        <label class="field"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>
         <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:500;color:var(--ink-soft);">
           <input type="checkbox" name="remember" id="rememberMe" style="width:auto;"> Remember me on this device
         </label>
@@ -283,43 +406,6 @@ export function loginPage({ error } = {}) {
       </form>
     </div>
   </div>
-  <script>
-    (function () {
-      var KEY = 'pgledger_remember';
-      var hadError = ${error ? "true" : "false"};
-      var form = document.getElementById('loginForm');
-      var emailEl = document.getElementById('loginEmail');
-      var passEl = document.getElementById('loginPassword');
-      var rememberEl = document.getElementById('rememberMe');
-      try {
-        if (hadError) {
-          // A login attempt (auto or manual) just failed — clear whatever's
-          // stored so we don't loop retrying the same bad credentials.
-          localStorage.removeItem(KEY);
-        } else {
-          var saved = localStorage.getItem(KEY);
-          if (saved) {
-            var creds = JSON.parse(saved);
-            if (creds && creds.email && creds.password) {
-              emailEl.value = creds.email;
-              passEl.value = creds.password;
-              rememberEl.checked = true;
-              form.submit();
-            }
-          }
-        }
-      } catch (e) {}
-      form.addEventListener('submit', function () {
-        try {
-          if (rememberEl.checked) {
-            localStorage.setItem(KEY, JSON.stringify({ email: emailEl.value, password: passEl.value }));
-          } else {
-            localStorage.removeItem(KEY);
-          }
-        } catch (e) {}
-      });
-    })();
-  </script>
 </body>
 </html>`;
 }
@@ -359,17 +445,167 @@ export const BASE_CSS = `
   .field textarea { resize:vertical; }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
   .grid3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:14px; }
-  .grid4 { display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:14px; }
+  .complaint-card { padding:16px; margin-bottom:16px; }
+  .complaint-form { display:grid; gap:14px; }
+  .complaint-form .grid3 { grid-template-columns:repeat(3, minmax(0, 1fr)); }
+  .complaint-form select, .complaint-form textarea { width:100%; min-width:0; }
+  .complaint-empty { margin:0; color:var(--ink-soft); font-size:13px; }
+  .complaint-table td { overflow-wrap:anywhere; vertical-align:top; }
+  .complaint-table time { white-space:nowrap; }
+  .complaint-issue span { white-space:pre-wrap; }
+  .complaint-status { display:grid; justify-items:start; gap:6px; min-width:0; }
+  .complaint-status-form { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+  .cash-flow { padding:18px; margin-bottom:20px; --plot-height:148px; }
+  .cash-flow-header { display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:12px; }
+  .cash-flow-header h2 { margin:0 0 4px; font-size:17px; }
+  .cash-flow-period { margin:0; color:var(--ink-soft); font-size:12px; }
+  .cash-flow-filter { display:flex; align-items:flex-end; gap:8px; min-width:0; max-width:100%; }
+  .cash-flow-filter .field { min-width:0; }
+  .cash-flow-filter select { width:100%; }
+  .cash-flow-filter .btn { min-height:38px; }
+  .cash-flow-selection { margin:14px 0 0; font-size:13px; }
+  .cash-flow-totals { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:8px;
+    margin:6px 0 14px; padding:10px 0 12px; border-bottom:1px solid var(--line); }
+  .cash-flow-totals > div + div { border-left:1px solid var(--line); padding-left:12px; }
+  .cash-flow-totals dt { color:var(--ink-soft); font-size:12px; }
+  .cash-flow-totals dd { margin:3px 0 0; font-family:'IBM Plex Mono', monospace;
+    font-size:clamp(14px, 3.7vw, 21px); font-weight:600; overflow-wrap:anywhere; }
+  .cash-flow-negative { color:var(--bad); }
+  .cash-flow-legend { display:flex; flex-wrap:wrap; gap:6px 16px; color:var(--ink-soft); font-size:12px; }
+  .cash-flow-legend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px; }
+  .cash-flow-income { background:#21654f; }
+  .cash-flow-expense { background:#a95e3a; }
+  .cash-flow-personal { background:#67538b; }
+  .cash-flow-chart { display:grid; grid-template-columns:46px minmax(0, 1fr); gap:8px; margin-top:16px; }
+  .cash-flow-axis { position:relative; height:var(--plot-height); color:var(--ink-soft); font-size:11px; }
+  .cash-flow-axis span { position:absolute; right:0; transform:translateY(50%); white-space:nowrap; }
+  .cash-flow-months { display:grid; grid-template-columns:repeat(var(--month-count), minmax(0, 1fr)); gap:6px; }
+  .cash-flow-month { display:grid; justify-items:center; gap:3px; min-width:0; padding-bottom:7px;
+    text-decoration:none; color:var(--ink); border-radius:6px; }
+  .cash-flow-month:hover, .cash-flow-month[aria-current] { background:var(--accent-tint); }
+  .cash-flow-month:focus-visible { outline:2px solid var(--accent); }
+  .cash-flow-bars { position:relative; display:flex; justify-content:center;
+    width:100%; height:var(--plot-height); gap:clamp(3px, 1vw, 8px); }
+  .cash-flow-bars::before { content:""; position:absolute; left:0; right:0; bottom:var(--zero); border-top:1px solid var(--line); }
+  .cash-flow-track { position:relative; display:block; width:min(24%, 26px); }
+  .cash-flow-bar { position:absolute; display:block; width:100%; bottom:var(--bar-start);
+    height:var(--bar-size); border-radius:3px; }
+  .cash-flow-month-label { font-weight:600; font-size:13px; }
+  .cash-flow-month-net { font-family:'IBM Plex Mono', monospace; font-size:11px; color:var(--ink-soft); white-space:nowrap; }
+  #account-month-summary { scroll-margin-top:12px; }
+  @media (max-width:700px) {
+    .cash-flow { padding:14px; }
+    .cash-flow-filter { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)) auto; width:100%; }
+    .cash-flow-totals { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; }
+    .cash-flow-totals > div + div { padding-left:0; border-left:0; }
+    .cash-flow-totals > div:last-child { grid-column:1 / -1; padding-top:8px; border-top:1px solid var(--line); }
+    .cash-flow-chart { display:block; margin-top:8px; }
+    .cash-flow-axis { display:none; }
+    .cash-flow-months { display:flex; flex-direction:column; gap:2px; }
+    .cash-flow-month { grid-template-columns:32px minmax(0, 1fr) 76px; align-items:center; justify-items:stretch;
+      gap:8px; min-height:42px; padding:5px 6px; }
+    .cash-flow-month-label { grid-column:1; grid-row:1; }
+    .cash-flow-bars { grid-column:2; grid-row:1; flex-direction:column; height:24px; gap:3px; }
+    .cash-flow-bars::before { top:0; bottom:0; left:var(--zero); right:auto; border-top:0; border-left:1px solid var(--line); }
+    .cash-flow-track { width:100%; height:6px; }
+    .cash-flow-bar { height:100%; bottom:0; left:var(--bar-start); width:var(--bar-size); }
+    .cash-flow-month-net { grid-column:3; grid-row:1; text-align:right; }
+  }
+  @media (max-width:700px) {
+    .complaint-form .grid3 { grid-template-columns:minmax(0, 1fr); }
+    table.complaint-table td::before { flex-shrink:0; }
+  }
+  .grid4 { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:14px; }
+  .dashboard-kpis .mono { font-size:clamp(17px, 5vw, 23px); overflow-wrap:anywhere; }
+  .today-panel { padding:16px 18px; margin-bottom:16px; }
+  .today-heading { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:12px; }
+  .today-heading h2 { margin:0; font-size:17px; }
+  .today-heading time { color:var(--ink-soft); font-size:12px; }
+  .today-links { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:10px; }
+  .today-link { position:relative; display:grid; align-content:start; gap:4px; min-width:0; padding:10px 32px 10px 11px;
+    border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--ink); text-decoration:none; }
+  .today-link:hover { border-color:var(--accent); background:var(--accent-tint); }
+  .today-link:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .today-link-label { font-size:13px; font-weight:650; line-height:1.2; }
+  .today-link-count { font-size:23px; font-weight:600; line-height:1.15; overflow-wrap:anywhere; }
+  .today-link-detail { color:var(--ink-soft); font-size:11.5px; line-height:1.2; }
+  .today-link-arrow { position:absolute; top:8px; right:10px; color:var(--ink-soft); }
+  .today-link-bad .today-link-count { color:var(--bad); }
+  .today-link-warn .today-link-count { color:var(--warn); }
+  .today-link-good .today-link-count { color:var(--good); }
+  .worklist-context { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 14px;
+    margin:0 0 12px; color:var(--ink-soft); font-size:13px; }
+  .worklist-context strong { color:var(--ink); }
   .stack-row { display:flex; gap:18px; align-items:flex-start; }
   .flash { padding:10px 14px; border-radius:8px; margin-bottom:16px; font-size:13px; font-weight:600; }
   .flash.good { background:var(--good-tint); color:var(--good); }
   .flash.bad { background:var(--bad-tint); color:var(--bad); }
+  .month-filter { display:flex; flex-wrap:wrap; align-items:flex-end; gap:8px; margin-bottom:14px; }
+  .month-filter input { max-width:100%; }
+  .compact-filters { margin-bottom:14px; }
+  .compact-filter-desktop { display:flex; align-items:flex-end; gap:8px; }
+  .compact-filter-desktop .btn, .compact-filter-desktop select, .compact-filter-desktop input { min-height:38px; }
+  .compact-filter-desktop > .field { min-width:0; max-width:132px; }
+  .compact-filter-desktop select { width:100%; }
+  .compact-filter-desktop .btn, .compact-filter-desktop .linkbtn { flex:none; }
+  .compact-filter-desktop .linkbtn { align-self:flex-end; min-height:38px; display:inline-flex; align-items:center; }
+  .compact-filter-search { position:relative; flex:1 1 132px; min-width:0; max-width:320px; }
+  .compact-filter-search input { min-width:0; width:100%; }
+  .compact-filter-search input.has-clear { padding-inline-end:36px; }
+  .compact-filter-search input.has-clear::-webkit-search-cancel-button { display:none; }
+  .compact-filter-clear-search { position:absolute; inset:auto 1px 1px auto; width:34px; height:36px;
+    display:grid; place-items:center; color:var(--ink-soft); font-size:20px; line-height:1; text-decoration:none; border-radius:6px; }
+  .compact-filter-clear { width:40px; min-height:40px; padding:0; font-size:20px; line-height:1; }
+  .compact-filter-mobile { display:none; }
+  .compact-filter-month { display:flex; align-items:center; gap:8px; min-width:0; }
+  .compact-filter-month span { font-size:13px; font-weight:600; text-align:center; min-width:0; }
+  .compact-filter-month .btn { width:40px; min-height:40px; padding:0; font-size:17px; flex:none; }
+  .compact-filter-sheet { position:fixed; inset:auto 0 0; margin:0 auto; width:min(100%, 520px); max-width:100%;
+    max-height:90vh; max-height:90dvh; overflow:auto; padding:16px 16px max(16px, env(safe-area-inset-bottom));
+    color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:16px 16px 0 0; }
+  .compact-filter-sheet::backdrop { background:rgba(20,24,19,.45); }
+  .compact-filter-sheet-head, .compact-filter-sheet-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .compact-filter-sheet-head { margin-bottom:14px; }
+  .compact-filter-sheet-head h2 { margin:0; font-size:17px; }
+  .compact-filter-sheet-fields { display:grid; gap:12px; }
+  .compact-filter-sheet select, .compact-filter-sheet-actions .btn { min-height:44px; }
+  .compact-filter-sheet-actions { margin-top:18px; }
+  .payment-reversal { padding:16px 20px; margin-bottom:18px; max-width:560px; }
+  .payment-reversal p { margin:0 0 12px; font-size:13px; color:var(--ink-soft); }
+  .payment-reversal fieldset { margin:0; padding:0; border:0; min-width:0; }
+  .payment-reversal legend { margin-bottom:7px; font-size:13px; font-weight:600; }
+  .payment-reversal-option { display:flex; gap:10px; align-items:center; padding:8px 10px; margin-bottom:6px;
+    font-size:13px; border:1px solid var(--line); border-radius:7px; cursor:pointer; }
+  .payment-reversal-option:has(input:checked) { border-color:var(--accent); background:var(--accent-tint); }
+  .payment-reversal-option small { display:block; color:var(--ink-soft); }
+  .payment-reversal-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
+  .compact-room-filter { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0 0 10px; font-size:12.5px; color:var(--ink-soft); }
+  .phone-edit-form { display:flex; align-items:flex-end; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  .property-capacity { display:flex; flex-wrap:wrap; gap:8px 18px; padding:12px 16px; margin-bottom:14px; }
+  .property-capacity span { color:var(--ink-soft); }
+  .field[hidden] { display:none; }
   h1 { font-size:21px; font-weight:700; margin:0; }
   h2 { font-size:15px; font-weight:600; margin:0 0 12px; }
   .toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:22px; }
   .tabs { display:flex; gap:4px; margin-bottom:16px; flex-wrap:wrap; }
   .tabs a { padding:7px 13px; border-radius:7px; font-size:13px; font-weight:600; text-decoration:none; color:var(--ink-soft); border:1px solid var(--line); background:var(--surface); }
   .tabs a.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+
+  @media (max-width: 960px) {
+    .compact-filter-desktop { display:none; }
+    .compact-filter-mobile { display:flex; align-items:flex-end; justify-content:space-between; gap:8px; }
+    .compact-filter-mobile-search { display:flex; align-items:flex-end; flex:1 1 auto; min-width:0; gap:4px; }
+    .compact-filter-mobile-search .field span {
+      position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+    }
+    .compact-filter-mobile-search .compact-filter-search { flex:1 1 0; max-width:none; }
+    .compact-filter-mobile-search input { min-height:40px; }
+    .compact-filter-submit { width:36px; min-height:40px; padding:0; flex:none; }
+    .compact-filter-open { min-height:40px; padding-inline:10px; flex:none; }
+    .compact-filter-mobile-with-month { display:grid; grid-template-columns:minmax(0, 1fr) auto; }
+    .compact-filter-mobile-with-month .compact-filter-open { grid-row:1; grid-column:2; }
+    .compact-filter-mobile-with-month .compact-filter-mobile-search { grid-column:1 / -1; }
+  }
 
   /* ---- Mobile bottom tab bar (hidden on desktop; see the media query below) ---- */
   .bottombar { display:none; position:fixed; left:0; right:0; bottom:0; height:64px; background:var(--surface);
@@ -435,6 +671,11 @@ export const BASE_CSS = `
   .ie-toggle:checked ~ .ie-view { display:none; }
   .ie-toggle:checked ~ .ie-form { display:flex; }
   .ie-input { width:88px; padding:5px 7px; border:1px solid var(--line); border-radius:6px; font-family:inherit; font-size:13px; }
+  .rent-table-wrap { --expected-pencil-width:28px; --expected-pencil-gap:6px; }
+  .rent-expected-plain { padding-inline-end:calc(10px + var(--expected-pencil-width) + var(--expected-pencil-gap)); }
+  .rent-expected-edit .ie-view { gap:var(--expected-pencil-gap); }
+  .rent-expected-pencil { flex:none; width:var(--expected-pencil-width); height:var(--expected-pencil-width); }
+  .rent-expected-amount { white-space:nowrap; font-variant-numeric:tabular-nums; }
   .ie-form.popover { display:none; position:absolute; top:calc(100% + 6px); right:0; z-index:30;
     flex-direction:column; align-items:stretch; gap:10px; background:var(--surface); border:1px solid var(--line);
     border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.15); padding:14px; width:225px; }
@@ -455,6 +696,9 @@ export const BASE_CSS = `
   /* ---- Responsive tables: data-label + display:block turns rows into stacked
      cards on narrow screens, no JavaScript involved. ---- */
   @media (max-width: 700px) {
+    .month-filter { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); }
+    .month-filter > label { grid-column:1 / -1; grid-row:1; }
+    .month-filter > .btn { justify-content:center; }
     table.responsive thead { display:none; }
     table.responsive, table.responsive tbody, table.responsive tfoot, table.responsive tr, table.responsive td { display:block; width:100%; }
     table.responsive tr { border:1px solid var(--line); border-radius:8px; margin:10px 0; }
@@ -470,6 +714,15 @@ export const BASE_CSS = `
     table.responsive .card-id { display:block; font-size:15.5px; }
     table.responsive .card-id-sub { display:block; }
     table.responsive td .barbg { flex:1; min-width:90px; margin-left:14px; }
+    table.responsive.room-table tbody tr:has(td.card-id-cell) {
+      display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding:8px 10px; gap:6px 12px;
+    }
+    table.responsive.room-table tbody tr:has(td.card-id-cell) td {
+      border:none; padding:2px 0; min-width:0; gap:4px; flex-wrap:wrap;
+    }
+    table.responsive.room-table .card-id-cell { grid-column:1 / -1; }
+    table.responsive.room-table td[data-label="Availability"]::before { content:none; }
+    table.responsive.room-table td:last-child { justify-content:flex-end; }
     /* Bigger tap targets once we're on a touch-sized viewport — 26px icon
        buttons are fine for a mouse pointer but tight for a fingertip. */
     .icon-btn { width:32px; height:32px; }
@@ -519,16 +772,10 @@ export const BASE_CSS = `
     .hide-mobile { display:none !important; }
     .show-mobile { display:block !important; }
 
-    /* ---- Compact rent-collection list for mobile, same idea as
-       .tenant-cards above: the regular responsive table turns each tenant's
-       due into a 6-line stacked card (tenant, room, expected, paid,
-       outstanding, status, actions), which only fits one card at a time on
-       a phone. .rent-cards replaces that with a dense 4-line card — name +
-       status, then room + WhatsApp (icon after the name's own info here,
-       unlike the desktop table where it sits before the name), then the
-       expected/paid/outstanding figures on one compact line, then the
-       Pay/Waive/History actions — so several tenants fit on screen at
-       once, with every figure the desktop table shows still present. ---- */
+  }
+
+  /* Switch to compact rent cards before the amounts and row actions outgrow the table. */
+  @media (max-width: 1140px) {
     .rent-table-wrap { display:none; }
     .rent-cards { display:flex; flex-direction:column; gap:8px; }
     .rcard { border:1px solid var(--line); border-left-width:3px; border-radius:8px; padding:10px 11px 10px 9px;
@@ -547,10 +794,10 @@ export const BASE_CSS = `
     .rcard-name { font-weight:700; font-size:14px; color:var(--ink); text-decoration:none; }
     .rcard-sub { display:flex; align-items:center; gap:2px; font-size:12px; color:var(--ink-faint); }
     .rcard-figs { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--ink-faint); }
-    .rcard-figs b { color:var(--ink); font-weight:600; }
+    .rcard-figs b { color:var(--ink); font-weight:600; white-space:nowrap; }
     .rcard-actions { display:flex; align-items:center; justify-content:flex-end; }
     .rcard-actions td { display:block !important; padding:0 !important; border:none !important; }
-    .rcard-actions .row-actions { justify-content:flex-end; padding-top:4px; border-top:1px solid var(--surface-2); }
+    .rcard-actions .row-actions { flex-wrap:wrap; justify-content:flex-end; padding-top:4px; border-top:1px solid var(--surface-2); }
     .rcard-total { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; font-size:12px; font-weight:700;
       padding:10px 11px 4px; color:var(--ink-soft); }
     .rcard-total b { color:var(--ink); }
@@ -563,7 +810,11 @@ export const BASE_CSS = `
     .drawer-overlay { display:block; }
     .drawer-panel { display:flex; }
     .grid2, .grid3 { grid-template-columns: 1fr; }
-    .grid4 { grid-template-columns: repeat(2, 1fr); }
+    .grid4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .today-panel { padding:12px; }
+    .today-links { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; }
+    .today-link { padding-inline-end:23px; }
+    .today-link-arrow { right:7px; }
     .stack-row { flex-direction:column; }
     .stack-row > * { width:100%; }
 
@@ -578,6 +829,6 @@ export const BASE_CSS = `
     .tabs a { flex-shrink:0; }
   }
   @media (min-width: 861px) and (max-width: 1080px) {
-    .grid3, .grid4 { grid-template-columns: repeat(2, 1fr); }
+    .grid3, .grid4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 `;

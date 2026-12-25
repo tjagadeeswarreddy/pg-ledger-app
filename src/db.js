@@ -61,25 +61,28 @@ function normalizeRow(row) {
   return out;
 }
 
-export async function query(sql) {
-  const result = await pool.query(sql);
-  return result.rows.map(normalizeRow);
+export async function query(sql, values) {
+  const result = await pool.query(sql, values);
+  const last = Array.isArray(result) ? result.at(-1) : result;
+  return (last?.rows || []).map(normalizeRow);
 }
 
-export async function one(sql) {
-  const rows = await query(sql);
+export async function one(sql, values) {
+  const rows = await query(sql, values);
   return rows[0] || null;
 }
 
 // Run several statements as a single transaction (all-or-nothing). Grabs a
 // dedicated client so BEGIN/COMMIT land on the same connection.
-export async function tx(sql) {
+export async function tx(run) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const result = await client.query(sql);
+    const query = async (sql, values) => (await client.query(sql, values)).rows.map(normalizeRow);
+    const one = async (sql, values) => (await query(sql, values))[0] || null;
+    const result = await run({ query, one });
     await client.query("COMMIT");
-    return result.rows ? result.rows.map(normalizeRow) : [];
+    return result;
   } catch (err) {
     try {
       await client.query("ROLLBACK");
