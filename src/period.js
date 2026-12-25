@@ -12,7 +12,9 @@ export const checkoutWindowDays = 7;
 export function checkoutWindow(today = ledgerDate()) {
   const end = new Date(`${today}T00:00:00Z`);
   end.setUTCDate(end.getUTCDate() + checkoutWindowDays);
-  return { start: today, end: end.toISOString().slice(0, 10) };
+  const nextWeek = end.toISOString().slice(0, 10);
+  const monthEnd = reportMonth(today.slice(0, 7)).end;
+  return { start: today, end: nextWeek < monthEnd ? nextWeek : monthEnd };
 }
 
 export function reportMonth(value) {

@@ -24,8 +24,8 @@ export async function rentPage({ year, month, floorId, billing, search = "", due
   search = search.trim();
 
   const viewingCurrent = year === currentYear && month === currentMonth;
-  const createdCount = await repo.ensureChargesForMonth(due ? currentYear : year, due ? currentMonth : month,
-    { catchUp: Boolean(due) || viewingCurrent, today });
+  const createdCount = due && !viewingCurrent ? 0 : await repo.ensureChargesForMonth(year, month,
+    { catchUp: !due && viewingCurrent, today });
 
   const floors = await repo.listFloors();
   const accounts = await repo.listAccountsWithBalance();
@@ -310,7 +310,7 @@ export async function rentPage({ year, month, floorId, billing, search = "", due
   const overdueLabel = billing === "deposit" ? "Overdue deposits" : billing ? "Overdue rent" : "Overdue charges";
   const worklist = due ? `
     <div class="worklist-context">
-      <span><strong>${due === "overdue" ? overdueLabel : "Due today"}</strong> · ${due === "overdue" ? "All billed months" : today}</span>
+      <span><strong>${due === "overdue" ? overdueLabel : "Due today"}</strong> · ${monthLabel}</span>
       <a href="${monthViewHref}">Clear due filter</a>
       ${due === "overdue" ? `<a href="${collectionHref(prev)}">Review prior month</a>` : ""}
     </div>` : "";

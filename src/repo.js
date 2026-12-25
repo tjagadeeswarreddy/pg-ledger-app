@@ -508,14 +508,16 @@ const rentPaymentTotalSql = `LEFT JOIN LATERAL (
   FROM payments p WHERE p.rent_charge_id = rc.id AND p.status = 'active'
 ) paid ON true`;
 const unpaidRentSql = "rc.status = 'active' AND rc.expected_amount > paid.amount";
+const rentChargePeriodSql = "rc.period_year = $1 AND rc.period_month = $2";
 
 export async function rentActionCounts(today = ledgerDate()) {
+  const [year, month] = today.split("-").map(Number);
   return one(`
-    SELECT count(*) FILTER (WHERE rc.charge_type = 'rent' AND ${rentDueDateSql} < ${lit(today)}) AS overdue,
-      count(*) FILTER (WHERE ${rentDueDateSql} = ${lit(today)}) AS today
+    SELECT count(*) FILTER (WHERE rc.charge_type = 'rent' AND ${rentDueDateSql} < $3) AS overdue,
+      count(*) FILTER (WHERE ${rentDueDateSql} = $3) AS today
     FROM rent_charges rc JOIN tenants t ON t.id = rc.tenant_id
     ${rentPaymentTotalSql}
-    WHERE ${unpaidRentSql} AND ${rentDueDateSql} <= ${lit(today)}`);
+    WHERE ${rentChargePeriodSql} AND ${unpaidRentSql} AND ${rentDueDateSql} <= $3`, [year, month, today]);
 }
 
 export async function listRentCharges({ year, month, floorId, billing, search, due, today = ledgerDate() }) {
@@ -528,9 +530,8 @@ export async function listRentCharges({ year, month, floorId, billing, search, d
   };
   const billingFilter = Object.hasOwn(billingFilters, billing) ? billingFilters[billing] : "";
   const dueOperator = due === "overdue" ? "<" : due === "today" ? "=" : null;
-  const periodFilter = dueOperator
-    ? `${unpaidRentSql} AND ${rentDueDateSql} ${dueOperator} ${lit(today)}`
-    : `rc.period_year = ${Number(year)} AND rc.period_month = ${Number(month)}`;
+  const dueFilter = dueOperator ? `AND ${unpaidRentSql} AND ${rentDueDateSql} ${dueOperator} $3` : "";
+  const params = dueOperator ? [year, month, today] : [year, month];
   return query(`
     SELECT rc.*, t.full_name, t.phone, COALESCE(rc.billed_room_no, r.room_no) AS room_no, f.name AS floor_name, f.id AS floor_id,
       paid.amount AS paid_amount, ${rentDueDateSql} AS due_date
@@ -539,9 +540,9 @@ export async function listRentCharges({ year, month, floorId, billing, search, d
     JOIN rooms r ON r.id = COALESCE(rc.billed_room_id, t.room_id)
     JOIN floors f ON f.id = r.floor_id
     ${rentPaymentTotalSql}
-    WHERE ${periodFilter} AND (rc.charge_type = 'rent' OR rc.expected_amount > 0)
+    WHERE ${rentChargePeriodSql} ${dueFilter} AND (rc.charge_type = 'rent' OR rc.expected_amount > 0)
       ${floorFilter} ${billingFilter} ${rentSearchFilter(search, "COALESCE(rc.billed_room_no, r.room_no)")}
-    ORDER BY ${dueOperator ? "due_date, " : ""}f.sort_order, r.room_no, t.bed_no, rc.service_date, rc.id`);
+    ORDER BY ${dueOperator ? "due_date, " : ""}f.sort_order, r.room_no, t.bed_no, rc.service_date, rc.id`, params);
 }
 
 // Other callers use the simple month-based interface.
@@ -1088,13 +1089,13 @@ export async function floorPerformance(year, month) {
     ORDER BY f.sort_order, f.id`);
 }
 
-export async function recentPayments(limit = 8) {
+export async function recentPayments(period, limit = 8) {
   return query(`
     SELECT p.*, t.full_name, COALESCE(rc.billed_room_no, r.room_no) AS room_no, a.name AS account_name, rc.charge_type
     FROM payments p JOIN tenants t ON t.id = p.tenant_id LEFT JOIN rent_charges rc ON rc.id = p.rent_charge_id
     JOIN rooms r ON r.id = COALESCE(rc.billed_room_id, t.room_id) JOIN accounts a ON a.id = p.account_id
-    WHERE p.status = 'active'
-    ORDER BY p.created_at DESC LIMIT ${Number(limit)}`);
+    WHERE p.status = 'active' AND p.pay_date >= $1 AND p.pay_date < $2
+    ORDER BY p.created_at DESC LIMIT $3`, [period.start, period.end, limit]);
 }
 
 // The Dashboard's "Coming up" card — dues about to become due, and tenants
@@ -1137,25 +1138,14 @@ export async function upcomingDues(days = 3) {
     .sort((a, b) => a.days_until - b.days_until);
 }
 
-// Active tenants currently on notice (see the schema.sql comment on
-// notice_date), most-soon-leaving first. `vacating_this_month` flags anyone
-// whose stated expected_vacate_date falls in the current calendar month —
-// what "2 tenants on notice, vacating this month" on the Dashboard means.
-export async function tenantsOnNotice() {
-  const today = new Date();
-  const rows = await query(`
+export async function tenantsOnNotice(period) {
+  return query(`
     SELECT t.id, t.full_name, t.notice_date, t.expected_vacate_date, r.room_no, f.name AS floor_name
     FROM tenants t JOIN rooms r ON r.id = t.room_id JOIN floors f ON f.id = r.floor_id
     WHERE t.status = 'active' AND t.notice_date IS NOT NULL
-    ORDER BY t.expected_vacate_date NULLS LAST, t.notice_date`);
-  return rows.map((t) => {
-    let vacatingThisMonth = false;
-    if (hasValue(t.expected_vacate_date)) {
-      const d = new Date(t.expected_vacate_date);
-      vacatingThisMonth = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth();
-    }
-    return { ...t, vacating_this_month: vacatingThisMonth };
-  });
+      AND COALESCE(t.expected_vacate_date, t.notice_date) >= $1
+      AND COALESCE(t.expected_vacate_date, t.notice_date) < $2
+    ORDER BY t.expected_vacate_date NULLS LAST, t.notice_date`, [period.start, period.end]);
 }
 
 // ---------- Users (owner/staff logins) ----------
