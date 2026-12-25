@@ -254,8 +254,14 @@ async function login(page) {
 
   // 6. Add a new tenant (free bed: room G02, bed 3)
   await page.goto(`${BASE}/tenants/new`);
+  const depositInput = page.getByLabel("Deposit paid");
+  check("Add Tenant defaults the deposit to ₹2,000", await depositInput.inputValue() === "2000");
+  await depositInput.fill("2750");
   const g02Value = await page.locator("#roomSel option", { hasText: "G02" }).getAttribute("value");
+  const g01Value = await page.locator("#roomSel option", { hasText: "G01" }).getAttribute("value");
+  await page.selectOption("#roomSel", g01Value);
   await page.selectOption("#roomSel", g02Value);
+  check("Selecting a different room on Add Tenant preserves an entered deposit", await depositInput.inputValue() === "2750");
   await page.waitForTimeout(200);
   await page.selectOption("#bedSel", "3");
   await page.fill('input[name="fullName"]', "Test Tenant E2E");
@@ -271,13 +277,23 @@ async function login(page) {
   check("New tenant created, redirected to profile", /\/tenants\/\d+$/.test(afterAddUrl), afterAddUrl);
   await shot(page, "05-tenant-profile-new.png");
   check("New tenant profile shows name", (await page.content()).includes("Test Tenant E2E"));
+  const detailsCard = page.locator('.card', { has: page.locator('h2', { hasText: "Details" }) });
+  const savedDeposit = detailsCard.getByText("Deposit", { exact: true }).locator("..").locator(":scope > .mono");
+  check("New tenant profile shows the amount entered for the deposit", await savedDeposit.innerText() === "₹2,750");
+  await page.goto(`${afterAddUrl}/edit`);
+  await page.selectOption("#roomSel", g01Value);
+  check("Selecting a ₹6,500 room on Edit Tenant preserves the deposit", await depositInput.inputValue() === "2750");
+  await page.selectOption("#roomSel", g02Value);
+  await page.selectOption("#bedSel", "3");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await page.waitForURL(afterAddUrl);
+  check("Saving after changing the room selection preserves the stored deposit", await savedDeposit.innerText() === "₹2,750");
   const waHref = await page.locator('a.icon-btn.wa').first().getAttribute("href");
   check("Tenant profile phone shows a WhatsApp icon linking to wa.me/91<number>", waHref === "https://wa.me/919999900000", waHref);
 
   // 6b2. Quick inline edit of Monthly rent from the Details card (a lighter-weight
   // sibling to the full Edit Tenant form) — only future auto-generated charges
   // should ever pick this up, never anything already billed.
-  const detailsCard = page.locator('.card', { has: page.locator('h2', { hasText: "Details" }) });
   await detailsCard.locator('label[title="Edit monthly rent"]').click();
   await detailsCard.locator('form[action$="/edit-rent"] input[name="monthlyRent"]').fill("8888");
   await detailsCard.locator('form[action$="/edit-rent"] button[title="Save"]').click();
@@ -703,10 +719,7 @@ async function login(page) {
     const afterCancelText = await page.content();
     check("Cancelling notice removes the Notice pill and restores the Give notice button", !afterCancelText.includes(">Notice<") && (await page.locator('.ie-view label[for="notice-toggle"]').count()) === 1);
 
-    // 18c. Vacate — now a popover (instead of an instant submit) since it also
-    // captures the deposit refund right there. Test Tenant E2E was created
-    // with no deposit, so this also exercises entering a refund figure from
-    // scratch rather than accepting a prefilled default.
+    // 18c. Vacate and enter a refund amount different from the deposit.
     await page.locator('.ie-view label[for="vacate-toggle"]').click();
     await page.locator('form[action$="/vacate"] input[name="refundAmount"]').fill("5000");
     await page.locator('form[action$="/vacate"] button[title="Confirm vacate"]').click();
