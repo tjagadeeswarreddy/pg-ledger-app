@@ -34,3 +34,10 @@ export function reportMonth(value) {
     label: first.toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" }),
   };
 }
+
+export function cashFlowWindowStart(period) {
+  const start = new Date(`${period.start}T00:00:00Z`);
+  start.setUTCMonth(start.getUTCMonth() - 5);
+  const from = start.toISOString().slice(0, 10);
+  return from < "1900-01-01" ? "1900-01-01" : from;
+}

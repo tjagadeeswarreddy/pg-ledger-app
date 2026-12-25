@@ -1,16 +1,23 @@
 import { money, pill, escapeHtml, icon, ICON, monthFilter } from "../render.js";
 import * as repo from "../repo.js";
-import { reportMonth } from "../period.js";
+import { cashFlowWindowStart, reportMonth } from "../period.js";
 import { cashFlowChart } from "./cash-flow.js";
+import { spendingFilter } from "../spending.js";
 
-export async function accountsPage({ month, accountId } = {}) {
+export async function accountsPage({ month, chartMonth, accountId, spending } = {}) {
   const period = reportMonth(month);
+  const requestedChart = reportMonth(chartMonth);
+  const chartPeriod = chartMonth === requestedChart.month && period.start >= cashFlowWindowStart(requestedChart) &&
+    period.start <= requestedChart.start ? requestedChart : period;
   const accounts = await repo.listAllAccounts();
   const selectedAccount = accounts.find((account) => String(account.id) === String(accountId));
   const activeFilter = selectedAccount ? String(selectedAccount.id) : null;
-  const [{ rows: incomeRows, total: incomeTotal, totalExpenses }, cashFlow] = await Promise.all([
-    repo.accountsIncomeSummary(period, activeFilter), repo.monthlyCashFlow(period, activeFilter),
+  const selectedSpending = spendingFilter(spending);
+  const [{ rows: incomeRows, total: incomeTotal }, cashFlow] = await Promise.all([
+    repo.accountsIncomeSummary(period, activeFilter), repo.monthlyCashFlow(chartPeriod, activeFilter),
   ]);
+  const totalPgExpenses = incomeRows.reduce((sum, row) => sum + Number(row.pg_expenses), 0);
+  const totalPersonalSpending = incomeRows.reduce((sum, row) => sum + Number(row.personal_spending), 0);
 
   const incomeTableRows = incomeRows.map((r) => {
     const active = r.is_active === "t" || r.is_active === true;
@@ -19,7 +26,8 @@ export async function accountsPage({ month, accountId } = {}) {
       <td data-label="Account"><a href="/accounts/${r.id}?month=${period.month}&amp;view=income">${escapeHtml(r.name)}</a>${active ? "" : " " + pill("Inactive", "neutral")}</td>
       <td data-label="Type" class="hide-mobile">${escapeHtml(r.type)}</td>
       <td class="num" data-label="Income">${money(r.income)}</td>
-      <td class="num" data-label="Expenses"><a href="/expenses?month=${period.month}&amp;accountId=${r.id}">${money(r.expenses)}</a></td>
+      <td class="num" data-label="PG expenses"><a href="/expenses?month=${period.month}&amp;accountId=${r.id}&amp;spending=pg">${money(r.pg_expenses)}</a></td>
+      <td class="num" data-label="Personal spending"><a href="/expenses?month=${period.month}&amp;accountId=${r.id}&amp;spending=personal">${money(r.personal_spending)}</a></td>
     </tr>`;
   }).join("");
 
@@ -81,15 +89,17 @@ export async function accountsPage({ month, accountId } = {}) {
         </form>
       </details>
     </div>
-    ${monthFilter("/accounts", period, { accountId: activeFilter })}
-    ${cashFlowChart({ rows: cashFlow, period, accounts, accountId: activeFilter })}
+    ${monthFilter("/accounts", chartPeriod, { accountId: activeFilter, spending: selectedSpending })}
+    ${cashFlowChart({ rows: cashFlow, period, accounts, accountId: activeFilter, spending: selectedSpending })}
     <div id="account-month-summary" class="card" style="padding:6px 20px;margin-bottom:20px;">
       <h2 style="padding-top:12px;">Income and expenses by account · ${period.label}</h2>
       <table class="responsive">
-        <thead><tr><th>Account</th><th class="hide-mobile">Type</th><th class="num">Income</th><th class="num">Expenses</th></tr></thead>
-        <tbody>${incomeTableRows || `<tr><td colspan="4" style="color:var(--ink-faint);padding:14px 0;">No accounts yet.</td></tr>`}</tbody>
+        <thead><tr><th>Account</th><th class="hide-mobile">Type</th><th class="num">Income</th><th class="num">PG expenses</th><th class="num">Personal spending</th></tr></thead>
+        <tbody>${incomeTableRows || `<tr><td colspan="5" style="color:var(--ink-faint);padding:14px 0;">No accounts yet.</td></tr>`}</tbody>
         ${incomeRows.length ? `<tfoot><tr style="font-weight:600;border-top:1px solid var(--line);">
-          <td data-label="">Total</td><td class="hide-mobile"></td><td class="num" data-label="Income">${money(incomeTotal)}</td><td class="num" data-label="Expenses">${money(totalExpenses)}</td>
+          <td data-label="">Total</td><td class="hide-mobile"></td><td class="num" data-label="Income">${money(incomeTotal)}</td>
+          <td class="num" data-label="PG expenses">${money(totalPgExpenses)}</td>
+          <td class="num" data-label="Personal spending">${money(totalPersonalSpending)}</td>
         </tr></tfoot>` : ""}
       </table>
     </div>

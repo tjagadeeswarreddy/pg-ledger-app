@@ -463,8 +463,9 @@ export const BASE_CSS = `
   .cash-flow-filter .field { min-width:0; }
   .cash-flow-filter select { width:100%; }
   .cash-flow-filter .btn { min-height:38px; }
-  .cash-flow-totals { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px;
-    margin:14px 0; padding:12px 0; border-block:1px solid var(--line); }
+  .cash-flow-selection { margin:14px 0 0; font-size:13px; }
+  .cash-flow-totals { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:8px;
+    margin:6px 0 14px; padding:10px 0 12px; border-bottom:1px solid var(--line); }
   .cash-flow-totals > div + div { border-left:1px solid var(--line); padding-left:12px; }
   .cash-flow-totals dt { color:var(--ink-soft); font-size:12px; }
   .cash-flow-totals dd { margin:3px 0 0; font-family:'IBM Plex Mono', monospace;
@@ -474,6 +475,7 @@ export const BASE_CSS = `
   .cash-flow-legend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px; }
   .cash-flow-income { background:#21654f; }
   .cash-flow-expense { background:#a95e3a; }
+  .cash-flow-personal { background:#67538b; }
   .cash-flow-chart { display:grid; grid-template-columns:46px minmax(0, 1fr); gap:8px; margin-top:16px; }
   .cash-flow-axis { position:relative; height:var(--plot-height); color:var(--ink-soft); font-size:11px; }
   .cash-flow-axis span { position:absolute; right:0; transform:translateY(50%); white-space:nowrap; }
@@ -493,16 +495,17 @@ export const BASE_CSS = `
   #account-month-summary { scroll-margin-top:12px; }
   @media (max-width:700px) {
     .cash-flow { padding:14px; }
-    .cash-flow-filter { width:100%; }
-    .cash-flow-filter .field { flex:1; }
-    .cash-flow-totals > div + div { padding-left:6px; }
+    .cash-flow-filter { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)) auto; width:100%; }
+    .cash-flow-totals { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; }
+    .cash-flow-totals > div + div { padding-left:0; border-left:0; }
+    .cash-flow-totals > div:last-child { grid-column:1 / -1; padding-top:8px; border-top:1px solid var(--line); }
     .cash-flow-chart { display:block; margin-top:8px; }
     .cash-flow-axis { display:none; }
     .cash-flow-months { display:flex; flex-direction:column; gap:2px; }
     .cash-flow-month { grid-template-columns:32px minmax(0, 1fr) 76px; align-items:center; justify-items:stretch;
       gap:8px; min-height:42px; padding:5px 6px; }
     .cash-flow-month-label { grid-column:1; grid-row:1; }
-    .cash-flow-bars { grid-column:2; grid-row:1; flex-direction:column; height:16px; gap:3px; }
+    .cash-flow-bars { grid-column:2; grid-row:1; flex-direction:column; height:24px; gap:3px; }
     .cash-flow-bars::before { top:0; bottom:0; left:var(--zero); right:auto; border-top:0; border-left:1px solid var(--line); }
     .cash-flow-track { width:100%; height:6px; }
     .cash-flow-bar { height:100%; bottom:0; left:var(--bar-start); width:var(--bar-size); }
@@ -668,6 +671,11 @@ export const BASE_CSS = `
   .ie-toggle:checked ~ .ie-view { display:none; }
   .ie-toggle:checked ~ .ie-form { display:flex; }
   .ie-input { width:88px; padding:5px 7px; border:1px solid var(--line); border-radius:6px; font-family:inherit; font-size:13px; }
+  .rent-table-wrap { --expected-pencil-width:28px; --expected-pencil-gap:6px; }
+  .rent-expected-plain { padding-inline-end:calc(10px + var(--expected-pencil-width) + var(--expected-pencil-gap)); }
+  .rent-expected-edit .ie-view { gap:var(--expected-pencil-gap); }
+  .rent-expected-pencil { flex:none; width:var(--expected-pencil-width); height:var(--expected-pencil-width); }
+  .rent-expected-amount { white-space:nowrap; font-variant-numeric:tabular-nums; }
   .ie-form.popover { display:none; position:absolute; top:calc(100% + 6px); right:0; z-index:30;
     flex-direction:column; align-items:stretch; gap:10px; background:var(--surface); border:1px solid var(--line);
     border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.15); padding:14px; width:225px; }
@@ -767,7 +775,7 @@ export const BASE_CSS = `
   }
 
   /* Switch to compact rent cards before the amounts and row actions outgrow the table. */
-  @media (max-width: 1080px) {
+  @media (max-width: 1140px) {
     .rent-table-wrap { display:none; }
     .rent-cards { display:flex; flex-direction:column; gap:8px; }
     .rcard { border:1px solid var(--line); border-left-width:3px; border-radius:8px; padding:10px 11px 10px 9px;
@@ -786,7 +794,7 @@ export const BASE_CSS = `
     .rcard-name { font-weight:700; font-size:14px; color:var(--ink); text-decoration:none; }
     .rcard-sub { display:flex; align-items:center; gap:2px; font-size:12px; color:var(--ink-faint); }
     .rcard-figs { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--ink-faint); }
-    .rcard-figs b { color:var(--ink); font-weight:600; }
+    .rcard-figs b { color:var(--ink); font-weight:600; white-space:nowrap; }
     .rcard-actions { display:flex; align-items:center; justify-content:flex-end; }
     .rcard-actions td { display:block !important; padding:0 !important; border:none !important; }
     .rcard-actions .row-actions { flex-wrap:wrap; justify-content:flex-end; padding-top:4px; border-top:1px solid var(--surface-2); }

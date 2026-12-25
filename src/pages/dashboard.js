@@ -74,7 +74,7 @@ export async function dashboardPage() {
 
   const paymentRows = payments.length ? payments.map((p) => `
     <div style="display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line);">
-      <div><div style="font-size:13px;font-weight:500;">${escapeHtml(p.full_name)}</div><div class="lbl">Room ${escapeHtml(p.room_no)} · ${escapeHtml(p.account_name)}</div></div>
+      <div><div style="font-size:13px;font-weight:500;">${escapeHtml(p.full_name)}</div><div class="lbl">Room ${escapeHtml(p.room_no)} · ${escapeHtml(p.account_name)}${p.charge_type === "deposit" ? " · Deposit" : ""}</div></div>
       <div style="text-align:right;"><div class="mono" style="font-size:13px;">${money(p.amount)}</div><div class="lbl">${p.pay_date}</div></div>
     </div>`).join("") : `<div style="color:var(--ink-faint);font-size:13px;padding:8px 0;">No payments recorded yet this month.</div>`;
 
@@ -88,7 +88,7 @@ export async function dashboardPage() {
     weekday: "short", day: "numeric", month: "short", timeZone: "UTC",
   });
   const todayLinks = [
-    { label: "Overdue rent", count: rentActions.overdue, href: "/rent?due=overdue", tone: "bad", detail: "Unpaid charges past due" },
+    { label: "Overdue rent", count: rentActions.overdue, href: "/rent?due=overdue&billing=rent", tone: "bad", detail: "Unpaid rent past due" },
     { label: "Due today", count: rentActions.today, href: "/rent?due=today", tone: "warn", detail: "Unpaid charges due today" },
     { label: "Upcoming checkouts", count: checkoutCount, href: "/tenants?checkout=upcoming", tone: "neutral", detail: `Next ${checkoutWindowDays} days` },
     { label: "Vacant beds", count: vacantBedCount, href: "/floors?availability=available", tone: "good", detail: "Across active rooms" },

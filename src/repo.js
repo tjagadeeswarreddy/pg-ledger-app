@@ -1,6 +1,7 @@
 // Business logic, separated from HTTP handling so it can be unit-tested directly.
 import { query, one, lit, hasValue, tx } from "./db.js";
-import { checkoutWindow, ledgerDate, reportMonth } from "./period.js";
+import { cashFlowWindowStart, checkoutWindow, ledgerDate, reportMonth } from "./period.js";
+import { spendingFilter } from "./spending.js";
 
 // ---------- Floors & Rooms ----------
 
@@ -173,7 +174,7 @@ async function checkBed(db, roomId, bedNo, tenantId = null) {
   }
 
   // Checking and assigning a bed share the room lock, including concurrent check-ins.
-  const room = await db.one("SELECT status, sharing_type FROM rooms WHERE id = $1 FOR NO KEY UPDATE", [roomId]);
+  const room = await db.one("SELECT status, sharing_type, room_no FROM rooms WHERE id = $1 FOR NO KEY UPDATE", [roomId]);
   if (!room || room.status !== "active" || bedNo > Number(room.sharing_type)) {
     throw new Error("Select an available bed in an active room.");
   }
@@ -181,47 +182,102 @@ async function checkBed(db, roomId, bedNo, tenantId = null) {
     SELECT id FROM tenants WHERE room_id = $1 AND bed_no = $2 AND status = 'active'
       AND id IS DISTINCT FROM $3::integer`, [roomId, bedNo, tenantId]);
   if (occupant) throw new Error(`Bed ${bedNo} in that room is already occupied by an active tenant.`);
+  return room;
 }
 
 export async function createTenant(input) {
   return tx(async (db) => {
-    await checkBed(db, input.roomId, input.bedNo);
-    return db.one(`
+    const room = await checkBed(db, input.roomId, input.bedNo);
+    const deposit = input.trackDeposit ? nonnegativeWholeAmount(input.depositAmount, "deposit amount") : Number(input.depositAmount) || 0;
+    const tenant = await db.one(`
       INSERT INTO tenants(room_id, bed_no, full_name, phone, alt_phone, emergency_name, emergency_phone,
         emergency_relation, occupation, id_proof_type, id_proof_number, joining_date, rent_due_day,
         monthly_rent, deposit_amount, deposit_paid_date, billing_type)
       VALUES (${Number(input.roomId)}, ${Number(input.bedNo)}, ${lit(input.fullName)}, ${lit(input.phone?.trim() || null)},
         ${lit(input.altPhone)}, ${lit(input.emergencyName)}, ${lit(input.emergencyPhone)}, ${lit(input.emergencyRelation)},
         ${lit(input.occupation)}, ${lit(input.idProofType)}, ${lit(input.idProofNumber)}, ${lit(input.joiningDate)},
-        ${Number(input.rentDueDay) || 5}, ${input.billingType === "daily" ? 0 : Number(input.monthlyRent)}, ${Number(input.depositAmount) || 0},
-        ${lit(input.depositPaidDate || null)}, ${lit(input.billingType === "daily" ? "daily" : "monthly")})
+        ${Number(input.rentDueDay) || 5}, ${input.billingType === "daily" ? 0 : Number(input.monthlyRent)}, ${deposit},
+        ${lit(input.trackDeposit ? null : input.depositPaidDate || null)}, ${lit(input.billingType === "daily" ? "daily" : "monthly")})
       RETURNING *`);
+    if (input.trackDeposit) {
+      await db.query(`
+        INSERT INTO rent_charges(tenant_id, period_year, period_month, expected_amount, billed_room_id, billed_room_no, billed_due_on, charge_type)
+        SELECT id, extract(year FROM joining_date), extract(month FROM joining_date), deposit_amount, room_id, $2, joining_date, 'deposit'
+        FROM tenants WHERE id = $1`, [tenant.id, room.room_no]);
+      const today = ledgerDate();
+      const [year, month] = today.split("-").map(Number);
+      await ensureChargesForMonth(year, month, { today, tenantId: tenant.id, runQuery: db.query });
+    }
+    return tenant;
   });
 }
 
-// Deposit refund is captured in the same step as vacating (most PGs settle it
-// the same day) but nothing here is required — refundAmount blank/0 is fine,
-// and it can be entered or corrected later via updateDepositRefund. Notice
-// fields (if any were set) are deliberately left alone rather than cleared —
-// "gave notice on the 1st, vacated on the 15th" is worth keeping as history.
-export async function vacateTenant(id, { vacateDate, refundAmount, refundDate }) {
-  const refund = refundAmount === undefined || refundAmount === null || refundAmount === "" ? 0 : Number(refundAmount);
-  return one(`UPDATE tenants SET status = 'vacated', vacate_date = ${lit(vacateDate)},
-      deposit_refund_amount = ${Number.isFinite(refund) ? refund : 0}, deposit_refund_date = ${lit(refundDate || vacateDate)}
-    WHERE id = ${Number(id)} AND status = 'active' RETURNING *`);
+function nonnegativeWholeAmount(value, label) {
+  const amount = Number(value || 0);
+  if (!Number.isInteger(amount) || amount < 0 || amount > 2147483647) {
+    throw new Error("Enter a valid " + label + " in whole rupees.");
+  }
+  return amount;
 }
 
-// Correct/enter the deposit refund after the tenant has already vacated —
-// e.g. the final figure wasn't known until a move-out inspection, or the
-// vacate-time entry was simply wrong. Same "always overwrite-in-place"
-// approach as everything else that's a plain fact rather than money moving
-// through an account (this never touches the accounts ledger — a deposit was
-// never modeled as flowing through an account_transactions row to begin with).
-export async function updateDepositRefund(id, { refundAmount, refundDate }) {
-  const refund = Number(refundAmount);
-  if (!Number.isFinite(refund) || refund < 0) throw new Error("Enter a valid refund amount.");
-  return one(`UPDATE tenants SET deposit_refund_amount = ${refund}, deposit_refund_date = ${lit(refundDate || null)}
-    WHERE id = ${Number(id)} RETURNING *`);
+async function depositForUpdate(db, tenantId) {
+  return db.one("SELECT id, expected_amount FROM rent_charges WHERE tenant_id = $1 AND charge_type = 'deposit' FOR NO KEY UPDATE", [tenantId]);
+}
+
+async function activePaymentTotal(db, chargeId) {
+  const paid = await db.one("SELECT COALESCE(sum(amount), 0) AS total FROM payments WHERE rent_charge_id = $1 AND status = 'active'", [chargeId]);
+  return Number(paid.total);
+}
+
+async function recordDepositRefund(db, tenant, amount, date, accountId) {
+  const deposit = await depositForUpdate(db, tenant.id);
+  // Legacy refunds were tracked on the profile without an account movement.
+  if (!deposit) return null;
+  const collected = await activePaymentTotal(db, deposit.id);
+  if (amount > collected) throw new Error("The refund exceeds the deposit collected.");
+  const oldAccount = tenant.deposit_refund_account_id;
+  const oldAmount = Number(tenant.deposit_refund_amount);
+  const nextAccount = amount > 0 ? String(accountId || oldAccount) : null;
+  if (amount > 0) {
+    if (!/^\d+$/.test(nextAccount)) throw new Error("Choose the account paying the deposit refund.");
+    const account = await db.one("SELECT id FROM accounts WHERE id = $1 AND (is_active OR id = $2)",
+      [nextAccount, oldAccount || null]);
+    if (!account) throw new Error("Choose an available account for the refund.");
+  }
+  if (nextAccount === (oldAccount || null) && oldAmount === amount && tenant.deposit_refund_date === date) return nextAccount;
+  if (oldAccount && oldAmount > 0) {
+    await db.query("INSERT INTO account_transactions(account_id, txn_date, type, amount, source, source_id, note) VALUES ($1, $2, 'credit', $3, 'deposit_refund_edit', $4, 'Deposit refund corrected')",
+      [oldAccount, tenant.deposit_refund_date, oldAmount, tenant.id]);
+  }
+  if (amount > 0) {
+    await db.query("INSERT INTO account_transactions(account_id, txn_date, type, amount, source, source_id, note) VALUES ($1, $2, 'debit', $3, 'deposit_refund', $4, 'Deposit refund')",
+      [nextAccount, date, amount, tenant.id]);
+  }
+  return nextAccount;
+}
+
+export async function vacateTenant(id, { vacateDate, refundAmount, refundDate, refundAccountId }) {
+  const amount = nonnegativeWholeAmount(refundAmount, "refund amount");
+  const date = refundDate || vacateDate;
+  return tx(async (db) => {
+    const tenant = await db.one("SELECT * FROM tenants WHERE id = $1 AND status = 'active' FOR NO KEY UPDATE", [id]);
+    if (!tenant) return null;
+    const accountId = await recordDepositRefund(db, tenant, amount, date, refundAccountId);
+    return db.one("UPDATE tenants SET status = 'vacated', vacate_date = $2, deposit_refund_amount = $3, deposit_refund_date = $4, deposit_refund_account_id = $5 WHERE id = $1 RETURNING *",
+      [id, vacateDate, amount, date, accountId]);
+  });
+}
+
+export async function updateDepositRefund(id, { refundAmount, refundDate, refundAccountId }) {
+  const amount = nonnegativeWholeAmount(refundAmount, "refund amount");
+  return tx(async (db) => {
+    const tenant = await db.one("SELECT * FROM tenants WHERE id = $1 AND status = 'vacated' FOR NO KEY UPDATE", [id]);
+    if (!tenant) return null;
+    const date = refundDate || tenant.vacate_date || ledgerDate();
+    const accountId = await recordDepositRefund(db, tenant, amount, date, refundAccountId);
+    return db.one("UPDATE tenants SET deposit_refund_amount = $2, deposit_refund_date = $3, deposit_refund_account_id = $4 WHERE id = $1 RETURNING *",
+      [id, amount, refundDate || (accountId ? date : null), accountId]);
+  });
 }
 
 // "Give notice" / "cancel notice" — see the schema.sql comment on
@@ -251,13 +307,30 @@ export async function archiveTenant(id) {
 export async function updateTenant(id, input) {
   return tx(async (db) => {
     await checkBed(db, input.roomId, input.bedNo, id);
-    const current = await db.one("SELECT room_id, phone FROM tenants WHERE id = $1 AND status = 'active' FOR NO KEY UPDATE", [id]);
+    const current = await db.one("SELECT room_id, phone, deposit_amount, joining_date FROM tenants WHERE id = $1 AND status = 'active' FOR NO KEY UPDATE", [id]);
     if (!current) throw new Error("Only an active tenant can be edited.");
     const phone = input.phone?.trim() || "";
     const original = input.originalPhone?.trim();
     const editingPhone = original !== undefined && phone !== original;
     if (editingPhone && current.phone !== original && current.phone !== phone) {
       throw new Error("The phone number changed while you were editing. Review the current number and save again.");
+    }
+    const depositCharge = await depositForUpdate(db, id);
+    const enteredDeposit = input.depositAmount ?? current.deposit_amount;
+    const deposit = depositCharge ? nonnegativeWholeAmount(enteredDeposit, "deposit amount") : Number(enteredDeposit) || 0;
+    if (depositCharge && deposit !== Number(depositCharge.expected_amount)) {
+      if (deposit < await activePaymentTotal(db, depositCharge.id)) {
+        throw new Error("The deposit amount cannot be lower than the amount collected.");
+      }
+      await db.query(`
+        UPDATE rent_charges SET expected_amount = $2, original_amount = COALESCE(original_amount, expected_amount),
+          adjusted_reason = 'Deposit amount updated', adjusted_at = now() WHERE id = $1`, [depositCharge.id, deposit]);
+    }
+    if (depositCharge && input.joiningDate !== current.joining_date) {
+      await db.query(`
+        UPDATE rent_charges SET billed_due_on = $2, period_year = extract(year FROM $2::date),
+          period_month = extract(month FROM $2::date)
+        WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM payments WHERE rent_charge_id = $1)`, [depositCharge.id, input.joiningDate]);
     }
 
     if (String(current.room_id) !== String(input.roomId)) {
@@ -276,7 +349,7 @@ export async function updateTenant(id, input) {
         id_proof_type = ${lit(input.idProofType)}, id_proof_number = ${lit(input.idProofNumber)},
         joining_date = ${lit(input.joiningDate)}, monthly_rent = ${input.billingType === "daily" ? "monthly_rent" : Number(input.monthlyRent)},
         billing_type = ${input.billingType === "daily" ? "'daily'" : "CASE WHEN billing_type = 'daily' THEN 'monthly' ELSE billing_type END"},
-        deposit_amount = ${Number(input.depositAmount) || 0}, rent_due_day = ${Number(input.rentDueDay) || 5}
+        deposit_amount = ${deposit}, rent_due_day = ${Number(input.rentDueDay) || 5}
       WHERE id = ${Number(id)}
       RETURNING *`);
   });
@@ -299,7 +372,7 @@ export async function updateMonthlyRent(id, monthlyRent) {
 
 // ---------- Rent charges: the idempotent generator + waive/reinstate ----------
 
-export async function ensureChargesForMonth(year, month, { catchUp = false, today = ledgerDate() } = {}) {
+export async function ensureChargesForMonth(year, month, { catchUp = false, today = ledgerDate(), tenantId = null, runQuery = query } = {}) {
   year = Number(year);
   month = Number(month);
   if (!Number.isInteger(year) || year < 1900 || year > 9998 || !Number.isInteger(month) || month < 1 || month > 12) return 0;
@@ -307,11 +380,12 @@ export async function ensureChargesForMonth(year, month, { catchUp = false, toda
   if (throughMonth > today) return 0;
 
   // Only generate periods covered by recorded terms. An older gap needs a reviewed amount.
-  const created = await query(`
+  const created = await runQuery(`
     WITH history AS (
       SELECT h.*, t.status, t.vacate_date,
         lead(h.effective_on) OVER (PARTITION BY h.tenant_id ORDER BY h.effective_on) AS next_terms_on
       FROM tenant_rent_terms h JOIN tenants t ON t.id = h.tenant_id
+      WHERE ($4::integer IS NULL OR h.tenant_id = $4)
     ), candidates AS (
       SELECT h.*, months.period::date AS period,
         GREATEST(h.joining_date, months.period::date + (LEAST(GREATEST(h.rent_due_day, 1), 28) - 1)) AS due_on
@@ -333,14 +407,16 @@ export async function ensureChargesForMonth(year, month, { catchUp = false, toda
       AND (next_terms_on IS NULL OR charge_on < next_terms_on)
       AND (eligible.status = 'active' OR charge_on <= vacate_date)
     ORDER BY tenant_id, period, charge_on
-    ON CONFLICT (tenant_id, period_year, period_month) WHERE service_date IS NULL DO NOTHING
-    RETURNING id`, [throughMonth, catchUp ? null : throughMonth, today]);
+    ON CONFLICT (tenant_id, period_year, period_month) WHERE service_date IS NULL AND charge_type = 'rent' DO NOTHING
+    RETURNING id`, [throughMonth, catchUp ? null : throughMonth, today, tenantId]);
   return created.length;
 }
 
-function rentRoomFilter(search, roomNo = "r.room_no") {
+function rentSearchFilter(search, roomNo = "r.room_no") {
   const term = search?.trim();
-  return term ? `AND strpos(lower(${roomNo}), lower(${lit(term)})) > 0` : "";
+  if (!term) return "";
+  const match = `lower(${lit(term)})`;
+  return `AND (strpos(lower(${roomNo}), ${match}) > 0 OR strpos(lower(t.full_name), ${match}) > 0)`;
 }
 
 // Tenants who don't yet have a rent_charges row for this (year, month) — either
@@ -358,10 +434,10 @@ export async function listTenantsMissingCharge({ year, month, floorId, search })
     WHERE COALESCE(t.billing_type, 'monthly') = 'monthly'
       AND (t.status = 'active' OR t.vacate_date >= GREATEST(t.joining_date,
         ${lit(period.start)}::date + (LEAST(GREATEST(t.rent_due_day, 1), 28) - 1)))
-      AND t.joining_date < ${lit(period.end)} ${floorFilter} ${rentRoomFilter(search)}
+      AND t.joining_date < ${lit(period.end)} ${floorFilter} ${rentSearchFilter(search)}
       AND NOT EXISTS (
         SELECT 1 FROM rent_charges rc
-        WHERE rc.tenant_id = t.id AND rc.service_date IS NULL
+        WHERE rc.tenant_id = t.id AND rc.service_date IS NULL AND rc.charge_type = 'rent'
           AND rc.period_year = ${Number(year)} AND rc.period_month = ${Number(month)}
       )
     ORDER BY f.sort_order, r.room_no, t.bed_no`);
@@ -416,7 +492,7 @@ export async function addManualDue(tenantId, year, month, { serviceDate, amount 
     const charge = await db.one(`
       INSERT INTO rent_charges(tenant_id, period_year, period_month, expected_amount, billed_room_id, billed_room_no, billed_due_on)
       VALUES ($1, $2, $3, $4, $5, $6, $7)
-      ON CONFLICT (tenant_id, period_year, period_month) WHERE service_date IS NULL DO NOTHING RETURNING *`,
+      ON CONFLICT (tenant_id, period_year, period_month) WHERE service_date IS NULL AND charge_type = 'rent' DO NOTHING RETURNING *`,
       [tenantId, year, month, chargeAmount, rate.room_id, rate.room_no, dueOn]);
     if (!charge) throw new Error("A rent due already exists for this tenant for that month.");
     return charge;
@@ -435,7 +511,7 @@ const unpaidRentSql = "rc.status = 'active' AND rc.expected_amount > paid.amount
 
 export async function rentActionCounts(today = ledgerDate()) {
   return one(`
-    SELECT count(*) FILTER (WHERE ${rentDueDateSql} < ${lit(today)}) AS overdue,
+    SELECT count(*) FILTER (WHERE rc.charge_type = 'rent' AND ${rentDueDateSql} < ${lit(today)}) AS overdue,
       count(*) FILTER (WHERE ${rentDueDateSql} = ${lit(today)}) AS today
     FROM rent_charges rc JOIN tenants t ON t.id = rc.tenant_id
     ${rentPaymentTotalSql}
@@ -444,7 +520,13 @@ export async function rentActionCounts(today = ledgerDate()) {
 
 export async function listRentCharges({ year, month, floorId, billing, search, due, today = ledgerDate() }) {
   const floorFilter = floorId ? `AND f.id = ${Number(floorId)}` : "";
-  const billingFilter = billing === "monthly" ? "AND rc.service_date IS NULL" : billing === "daily" ? "AND rc.service_date IS NOT NULL" : "";
+  const billingFilters = {
+    rent: "AND rc.charge_type = 'rent'",
+    monthly: "AND rc.charge_type = 'rent' AND rc.service_date IS NULL",
+    daily: "AND rc.charge_type = 'rent' AND rc.service_date IS NOT NULL",
+    deposit: "AND rc.charge_type = 'deposit'",
+  };
+  const billingFilter = Object.hasOwn(billingFilters, billing) ? billingFilters[billing] : "";
   const dueOperator = due === "overdue" ? "<" : due === "today" ? "=" : null;
   const periodFilter = dueOperator
     ? `${unpaidRentSql} AND ${rentDueDateSql} ${dueOperator} ${lit(today)}`
@@ -457,7 +539,8 @@ export async function listRentCharges({ year, month, floorId, billing, search, d
     JOIN rooms r ON r.id = COALESCE(rc.billed_room_id, t.room_id)
     JOIN floors f ON f.id = r.floor_id
     ${rentPaymentTotalSql}
-    WHERE ${periodFilter} ${floorFilter} ${billingFilter} ${rentRoomFilter(search, "COALESCE(rc.billed_room_no, r.room_no)")}
+    WHERE ${periodFilter} AND (rc.charge_type = 'rent' OR rc.expected_amount > 0)
+      ${floorFilter} ${billingFilter} ${rentSearchFilter(search, "COALESCE(rc.billed_room_no, r.room_no)")}
     ORDER BY ${dueOperator ? "due_date, " : ""}f.sort_order, r.room_no, t.bed_no, rc.service_date, rc.id`);
 }
 
@@ -517,9 +600,17 @@ export async function listChargesForTenant(tenantId, limit = 12) {
     SELECT rc.*, ${rentDueDateSql} AS due_date,
       COALESCE((SELECT sum(p.amount) FROM payments p WHERE p.rent_charge_id = rc.id AND p.status = 'active'), 0) AS paid_amount
     FROM rent_charges rc JOIN tenants t ON t.id = rc.tenant_id
-    WHERE rc.tenant_id = ${Number(tenantId)}
+    WHERE rc.tenant_id = ${Number(tenantId)} AND rc.charge_type = 'rent'
     ORDER BY rc.period_year DESC, rc.period_month DESC, rc.service_date DESC NULLS LAST
     LIMIT ${Number(limit)}`);
+}
+
+export async function getTenantDeposit(tenantId) {
+  return one(`
+    SELECT rc.*, rc.billed_due_on AS due_date, COALESCE(sum(p.amount), 0) AS paid_amount, max(p.pay_date) AS last_paid_on
+    FROM rent_charges rc LEFT JOIN payments p ON p.rent_charge_id = rc.id AND p.status = 'active'
+    WHERE rc.tenant_id = $1 AND rc.charge_type = 'deposit'
+    GROUP BY rc.id`, [tenantId]);
 }
 
 export async function getChargeForTenant(tenantId, year, month) {
@@ -527,7 +618,7 @@ export async function getChargeForTenant(tenantId, year, month) {
     SELECT rc.id, rc.tenant_id, rc.period_year, rc.period_month, rc.expected_amount, rc.status,
       COALESCE((SELECT sum(p.amount) FROM payments p WHERE p.rent_charge_id = rc.id AND p.status = 'active'), 0) AS paid_amount
     FROM rent_charges rc
-    WHERE rc.tenant_id = ${Number(tenantId)} AND rc.service_date IS NULL
+    WHERE rc.tenant_id = ${Number(tenantId)} AND rc.service_date IS NULL AND rc.charge_type = 'rent'
       AND rc.period_year = ${Number(year)} AND rc.period_month = ${Number(month)}
     LIMIT 1`);
 }
@@ -554,6 +645,7 @@ export async function reinstateCharge(id) {
 export async function editChargeAmount(id, newAmount, reason) {
   const c = await one(`SELECT * FROM rent_charges WHERE id = ${Number(id)}`);
   if (!c) throw new Error("Rent due not found.");
+  if (c.charge_type === "deposit") throw new Error("Change the deposit amount from Edit tenant.");
   if (c.status === "waived") throw new Error("This due is waived — reinstate it before editing the amount.");
   const amount = Number(newAmount);
   if (!Number.isFinite(amount) || amount < 0) throw new Error("Enter a valid amount.");
@@ -597,8 +689,8 @@ export async function recordPayment({ rentChargeId, accountId, amount, mode, pay
     if (charge.status !== "active") throw new Error("The rent charge is no longer active.");
 
     // Read the balance after acquiring the lock so another form cannot collect it first.
-    const paid = await db.one("SELECT COALESCE(sum(amount), 0) AS total FROM payments WHERE rent_charge_id = $1 AND status = 'active'", [rentChargeId]);
-    if (amount > Number(charge.expected_amount) - Number(paid.total)) {
+    const paid = await activePaymentTotal(db, rentChargeId);
+    if (amount > Number(charge.expected_amount) - paid) {
       throw new Error("The payment exceeds the remaining balance.");
     }
 
@@ -609,19 +701,32 @@ export async function recordPayment({ rentChargeId, accountId, amount, mode, pay
         ON CONFLICT (request_id) DO NOTHING RETURNING id, account_id, amount, pay_date
       )
       INSERT INTO account_transactions(account_id, txn_date, type, amount, source, source_id, note)
-      SELECT account_id, pay_date, 'credit', amount, 'payment', id, 'Rent payment' FROM ins
-      RETURNING source_id AS payment_id`, [charge.tenant_id, charge.id, amount, mode, payDate, requestId || null, accountId]);
+      SELECT account_id, pay_date, 'credit', amount, 'payment', id, $8 FROM ins
+      RETURNING source_id AS payment_id`, [charge.tenant_id, charge.id, amount, mode, payDate, requestId || null, accountId,
+      charge.charge_type === "deposit" ? "Deposit payment" : "Rent payment"]);
     if (!result) throw new Error("The receiving account or payment request is no longer available.");
     return Number(result.payment_id);
   });
 }
 
+async function ensureDepositRefundCovered(db, charge, collected) {
+  if (charge.charge_type !== "deposit") return;
+  const tenant = await db.one("SELECT deposit_refund_amount FROM tenants WHERE id = $1", [charge.tenant_id]);
+  if (collected < Number(tenant.deposit_refund_amount)) {
+    throw new Error("Correct the deposit refund before reducing or reversing this payment.");
+  }
+}
+
 export async function voidPayment(id, reason, { rentChargeId } = {}) {
   const chargeFilter = rentChargeId == null ? "" : `AND rent_charge_id = ${Number(rentChargeId)}`;
   return tx(async (db) => {
-    await db.one(`
-      SELECT rc.id FROM rent_charges rc JOIN payments p ON p.rent_charge_id = rc.id
-      WHERE p.id = $1 FOR NO KEY UPDATE OF rc`, [id]);
+    const charge = await db.one(`
+      SELECT rc.id, rc.tenant_id, rc.charge_type FROM rent_charges rc JOIN payments p ON p.rent_charge_id = rc.id
+      WHERE p.id = $1 AND ($2::integer IS NULL OR rc.id = $2) FOR NO KEY UPDATE OF rc`, [id, rentChargeId ?? null]);
+    if (charge?.charge_type === "deposit") {
+      const payment = await db.one("SELECT amount FROM payments WHERE id = $1 AND status = 'active'", [id]);
+      if (payment) await ensureDepositRefundCovered(db, charge, await activePaymentTotal(db, charge.id) - Number(payment.amount));
+    }
     return db.one(`
       WITH voided AS (
         UPDATE payments SET status = 'voided', voided_reason = ${lit(reason)}, voided_at = now()
@@ -642,7 +747,7 @@ export async function editPayment(id, { amount, accountId, mode, reason }) {
   }
   return tx(async (db) => {
     const charge = await db.one(`
-      SELECT rc.id, rc.expected_amount FROM rent_charges rc JOIN payments p ON p.rent_charge_id = rc.id
+      SELECT rc.id, rc.expected_amount, rc.tenant_id, rc.charge_type FROM rent_charges rc JOIN payments p ON p.rent_charge_id = rc.id
       WHERE p.id = $1 FOR NO KEY UPDATE OF rc`, [id]);
     if (charge) {
       const balance = await db.one(`
@@ -652,6 +757,7 @@ export async function editPayment(id, { amount, accountId, mode, reason }) {
       if (amount > Number(balance.original) && amount + Number(balance.other_payments) > Number(charge.expected_amount)) {
         throw new Error("The payment exceeds the remaining balance.");
       }
+      if (amount < Number(balance.original)) await ensureDepositRefundCovered(db, charge, amount + Number(balance.other_payments));
     }
     const updated = await db.one(`
       WITH old AS (
@@ -666,7 +772,8 @@ export async function editPayment(id, { amount, accountId, mode, reason }) {
         SELECT old.account_id, old.pay_date, 'debit', old.amount, 'payment_edit', old.id, ${lit(reason || "Payment corrected")}
         FROM old JOIN updated USING (id)
         UNION ALL
-        SELECT account_id, pay_date, 'credit', amount, 'payment', id, 'Rent payment (edited)' FROM updated
+        SELECT account_id, pay_date, 'credit', amount, 'payment', id,
+          ${lit(charge?.charge_type === "deposit" ? "Deposit payment (edited)" : "Rent payment (edited)")} FROM updated
       )
       SELECT * FROM updated`);
     if (!updated) throw new Error("The payment could not be updated. Check its status and receiving account.");
@@ -699,17 +806,20 @@ export async function listAllAccounts() {
 // Reports use receipt and expense dates. Reversals belong to the audit ledger,
 // so voiding or correcting a record doesn't inflate monthly income or expenses.
 const monthlyAccountActivity = `
-  SELECT account_id, month_start, sum(income) AS income, sum(expenses) AS expenses
+  SELECT account_id, month_start, sum(income) AS income,
+    sum(pg_expenses) AS pg_expenses, sum(personal_spending) AS personal_spending
   FROM (
     SELECT account_id, date_trunc('month', pay_date::timestamp)::date AS month_start,
-      sum(amount) AS income, 0 AS expenses
+      sum(amount) AS income, 0 AS pg_expenses, 0 AS personal_spending
     FROM payments
     WHERE status = 'active' AND pay_date >= $1 AND pay_date < $2
       AND ($3::integer IS NULL OR account_id = $3)
+      AND NOT EXISTS (SELECT 1 FROM rent_charges rc WHERE rc.id = payments.rent_charge_id AND rc.charge_type = 'deposit')
     GROUP BY account_id, month_start
     UNION ALL
     SELECT account_id, date_trunc('month', expense_date::timestamp)::date AS month_start,
-      0 AS income, sum(amount) AS expenses
+      0 AS income, COALESCE(sum(amount) FILTER (WHERE spending_type = 'pg'), 0) AS pg_expenses,
+      COALESCE(sum(amount) FILTER (WHERE spending_type = 'personal'), 0) AS personal_spending
     FROM expenses
     WHERE status = 'active' AND expense_date >= $1 AND expense_date < $2
       AND ($3::integer IS NULL OR account_id = $3)
@@ -720,7 +830,9 @@ const monthlyAccountActivity = `
 export async function accountsIncomeSummary(period = reportMonth(), accountId = null) {
   const rows = await query(`
     SELECT a.id, a.name, a.type, a.is_active, COALESCE(m.income, 0) AS income,
-      COALESCE(m.expenses, 0) AS expenses
+      COALESCE(m.pg_expenses, 0) AS pg_expenses,
+      COALESCE(m.personal_spending, 0) AS personal_spending,
+      COALESCE(m.pg_expenses + m.personal_spending, 0) AS expenses
     FROM accounts a
     LEFT JOIN (${monthlyAccountActivity}) m ON m.account_id = a.id
     WHERE ($3::integer IS NULL OR a.id = $3)
@@ -731,20 +843,19 @@ export async function accountsIncomeSummary(period = reportMonth(), accountId = 
 }
 
 export async function monthlyCashFlow(period, accountId = null) {
-  const start = new Date(`${period.start}T00:00:00Z`);
-  start.setUTCMonth(start.getUTCMonth() - 5);
-  const from = start.toISOString().slice(0, 10);
   return query(`
     WITH totals AS (
-      SELECT month_start, sum(income) AS income, sum(expenses) AS expenses
+      SELECT month_start, sum(income) AS income,
+        sum(pg_expenses) AS pg_expenses, sum(personal_spending) AS personal_spending
       FROM (${monthlyAccountActivity}) monthly
       GROUP BY month_start
     )
     SELECT to_char(months.start, 'YYYY-MM') AS month,
-      COALESCE(totals.income, 0) AS income, COALESCE(totals.expenses, 0) AS expenses
+      COALESCE(totals.income, 0) AS income, COALESCE(totals.pg_expenses, 0) AS pg_expenses,
+      COALESCE(totals.personal_spending, 0) AS personal_spending
     FROM generate_series($1::date::timestamp, $2::date::timestamp - interval '1 month', interval '1 month') months(start)
     LEFT JOIN totals ON totals.month_start = months.start::date
-    ORDER BY months.start`, [from < "1900-01-01" ? "1900-01-01" : from, period.end, accountId]);
+    ORDER BY months.start`, [cashFlowWindowStart(period), period.end, accountId]);
 }
 
 export async function accountIncomePayments(accountId, period) {
@@ -753,6 +864,7 @@ export async function accountIncomePayments(accountId, period) {
     FROM payments p JOIN tenants t ON p.tenant_id = t.id LEFT JOIN rent_charges rc ON rc.id = p.rent_charge_id
     JOIN rooms r ON r.id = COALESCE(rc.billed_room_id, t.room_id)
     WHERE p.account_id = ${Number(accountId)} AND p.status = 'active'
+      AND COALESCE(rc.charge_type, 'rent') = 'rent'
       AND p.pay_date >= ${lit(period.start)} AND p.pay_date < ${lit(period.end)}
     ORDER BY p.pay_date DESC, p.id DESC`);
 }
@@ -796,17 +908,12 @@ export async function accountTransactions(accountId, { type, period } = {}) {
   return query(`
     SELECT 
       at.*,
-      CASE 
-        WHEN at.source = 'payment' AND at.source_id IS NOT NULL THEN t.full_name
-        ELSE NULL
-      END AS tenant_name,
-      CASE 
-        WHEN at.source = 'payment' AND at.source_id IS NOT NULL THEN COALESCE(rc.billed_room_no, r.room_no)
-        ELSE NULL
-      END AS room_no
+      t.full_name AS tenant_name,
+      COALESCE(rc.billed_room_no, r.room_no) AS room_no
     FROM account_transactions at
     LEFT JOIN payments p ON at.source = 'payment' AND at.source_id = p.id
-    LEFT JOIN tenants t ON p.tenant_id = t.id
+    LEFT JOIN tenants t ON t.id = COALESCE(p.tenant_id,
+      CASE WHEN at.source IN ('deposit_refund', 'deposit_refund_edit') THEN at.source_id END)
     LEFT JOIN rent_charges rc ON rc.id = p.rent_charge_id
     LEFT JOIN rooms r ON r.id = COALESCE(rc.billed_room_id, t.room_id)
     WHERE at.account_id = ${Number(accountId)} ${typeFilter} ${dates}
@@ -816,29 +923,31 @@ export async function accountTransactions(accountId, { type, period } = {}) {
 
 // ---------- Expenses ----------
 
-export async function listExpenses({ accountId, period = reportMonth() } = {}) {
+export async function listExpenses({ accountId, period = reportMonth(), spendingType } = {}) {
   const account = Number(accountId);
   const acctFilter = Number.isInteger(account) && account > 0 ? `AND e.account_id = ${account}` : "";
   return query(`
     SELECT e.*, a.name AS account_name FROM expenses e JOIN accounts a ON a.id = e.account_id
-    WHERE e.status = 'active' AND e.expense_date >= ${lit(period.start)} AND e.expense_date < ${lit(period.end)}
+    WHERE e.status = 'active' AND e.expense_date >= $1 AND e.expense_date < $2
+      AND ($3::text IS NULL OR e.spending_type = $3)
       ${acctFilter}
-    ORDER BY e.expense_date DESC, e.id DESC`);
+    ORDER BY e.expense_date DESC, e.id DESC`, [period.start, period.end, spendingFilter(spendingType)]);
 }
 
-export async function createExpense({ accountId, category, amount, expenseDate, floorId, note, requestId }) {
+export async function createExpense({ accountId, category, amount, expenseDate, floorId, note, requestId, spendingType = "pg" }) {
   amount = positiveAmount(amount);
   validateRequestId(requestId);
+  if (!spendingFilter(spendingType)) throw new Error("Choose PG or Personal spending.");
   const result = await one(`
     WITH ins AS (
-      INSERT INTO expenses(account_id, category, amount, expense_date, floor_id, note, request_id)
-      SELECT a.id, $2, $3, $4, $5, $6, $7 FROM accounts a WHERE a.id = $1 AND a.is_active
+      INSERT INTO expenses(account_id, category, amount, expense_date, floor_id, note, request_id, spending_type)
+      SELECT a.id, $2, $3, $4, $5, $6, $7, $8 FROM accounts a WHERE a.id = $1 AND a.is_active
       ON CONFLICT (request_id) DO NOTHING
       RETURNING id, account_id, amount, category, expense_date
     )
     INSERT INTO account_transactions(account_id, txn_date, type, amount, source, source_id, note)
     SELECT account_id, expense_date, 'debit', amount, 'expense', id, category FROM ins
-    RETURNING source_id AS expense_id`, [accountId, category, amount, expenseDate, floorId || null, note, requestId || null]);
+    RETURNING source_id AS expense_id`, [accountId, category, amount, expenseDate, floorId || null, note, requestId || null, spendingType]);
   if (result) return Number(result.expense_id);
   if (requestId) {
     const existing = await one("SELECT id FROM expenses WHERE request_id = $1", [requestId]);
@@ -847,25 +956,31 @@ export async function createExpense({ accountId, category, amount, expenseDate, 
   throw new Error("The selected account is no longer available.");
 }
 
-export async function updateExpense(id, { category, amount, expenseDate, accountId, note }) {
+export async function updateExpense(id, { category, amount, expenseDate, accountId, note, spendingType }) {
   amount = positiveAmount(amount);
+  if (spendingType != null && !spendingFilter(spendingType)) throw new Error("Choose PG or Personal spending.");
   const updated = await one(`
     WITH old AS (
-      SELECT * FROM expenses WHERE id = ${Number(id)} AND status = 'active' FOR UPDATE
+      SELECT * FROM expenses WHERE id = $1 AND status = 'active' FOR UPDATE
     ), updated AS (
-      UPDATE expenses e SET category = ${lit(category)}, amount = ${amount}, expense_date = ${lit(expenseDate)},
-        account_id = a.id, note = ${lit(note)}
+      UPDATE expenses e SET category = $2, amount = $3, expense_date = $4,
+        account_id = a.id, note = $6, spending_type = COALESCE($7, old.spending_type)
       FROM old, accounts a
-      WHERE e.id = old.id AND a.id = ${Number(accountId)} AND (a.is_active OR a.id = old.account_id)
+      WHERE e.id = old.id AND a.id = $5 AND (a.is_active OR a.id = old.account_id)
       RETURNING e.*
+    ), corrected AS (
+      SELECT updated.id FROM old JOIN updated USING (id)
+      WHERE (old.account_id, old.expense_date, old.amount, old.category)
+        IS DISTINCT FROM (updated.account_id, updated.expense_date, updated.amount, updated.category)
     ), movements AS (
       INSERT INTO account_transactions(account_id, txn_date, type, amount, source, source_id, note)
       SELECT old.account_id, old.expense_date, 'credit', old.amount, 'expense_edit', old.id, 'Expense corrected'
-      FROM old JOIN updated USING (id)
+      FROM old JOIN corrected USING (id)
       UNION ALL
-      SELECT account_id, expense_date, 'debit', amount, 'expense', id, category FROM updated
+      SELECT account_id, expense_date, 'debit', amount, 'expense', id, category
+      FROM updated JOIN corrected USING (id)
     )
-    SELECT * FROM updated`);
+    SELECT * FROM updated`, [id, category, amount, expenseDate, accountId, note, spendingType ?? null]);
   if (!updated) throw new Error("The expense or selected account is no longer available.");
   return updated;
 }
@@ -952,12 +1067,13 @@ export async function floorPerformance(year, month) {
         SELECT sum(amount) AS amount FROM payments WHERE rent_charge_id = rc.id AND status = 'active'
       ) paid ON true
       WHERE rc.period_year = ${Number(year)} AND rc.period_month = ${Number(month)} AND rc.status = 'active'
+        AND rc.charge_type = 'rent'
     ), projected AS (
       SELECT room_id, id AS tenant_id, monthly_rent AS expected, 0 AS actual, 0 AS outstanding, false AS overdue
       FROM tenants t
       WHERE t.status = 'active' AND COALESCE(t.billing_type, 'monthly') = 'monthly' AND t.joining_date < ${lit(period.end)}
         AND NOT EXISTS (
-          SELECT 1 FROM rent_charges rc WHERE rc.tenant_id = t.id AND rc.service_date IS NULL
+          SELECT 1 FROM rent_charges rc WHERE rc.tenant_id = t.id AND rc.service_date IS NULL AND rc.charge_type = 'rent'
             AND rc.period_year = ${Number(year)} AND rc.period_month = ${Number(month)}
         )
     ), totals AS (
@@ -974,7 +1090,7 @@ export async function floorPerformance(year, month) {
 
 export async function recentPayments(limit = 8) {
   return query(`
-    SELECT p.*, t.full_name, COALESCE(rc.billed_room_no, r.room_no) AS room_no, a.name AS account_name
+    SELECT p.*, t.full_name, COALESCE(rc.billed_room_no, r.room_no) AS room_no, a.name AS account_name, rc.charge_type
     FROM payments p JOIN tenants t ON t.id = p.tenant_id LEFT JOIN rent_charges rc ON rc.id = p.rent_charge_id
     JOIN rooms r ON r.id = COALESCE(rc.billed_room_id, t.room_id) JOIN accounts a ON a.id = p.account_id
     WHERE p.status = 'active'
@@ -1005,7 +1121,8 @@ export async function upcomingDues(days = 3) {
       AND t.joining_date <= ${lit(today)}
       AND NOT EXISTS (
         SELECT 1 FROM rent_charges rc
-        WHERE rc.tenant_id = t.id AND rc.service_date IS NULL AND rc.period_year = ${year} AND rc.period_month = ${month}
+        WHERE rc.tenant_id = t.id AND rc.service_date IS NULL AND rc.charge_type = 'rent'
+          AND rc.period_year = ${year} AND rc.period_month = ${month}
       )
     ORDER BY t.rent_due_day`);
   const todayMidnight = Date.parse(today);
@@ -1082,7 +1199,7 @@ export async function getPaymentStatusForTenant(tenantId, year, month) {
       SELECT sum(amount) AS amount FROM payments WHERE rent_charge_id = rc.id AND status = 'active'
     ) paid ON true
     WHERE rc.tenant_id = ${Number(tenantId)} AND rc.period_year = ${Number(year)}
-      AND rc.period_month = ${Number(month)} AND rc.status = 'active'`);
+      AND rc.period_month = ${Number(month)} AND rc.status = 'active' AND rc.charge_type = 'rent'`);
   if (!Number(charge.charges)) return "No due yet";
   if (!Number(charge.outstanding)) return "Paid";
   if (Number(charge.paid_amount)) return "Partial";

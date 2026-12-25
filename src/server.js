@@ -4,6 +4,7 @@ import { layout, loginPage } from "./render.js";
 import { login, logout, currentUser, parseCookies, hashPassword, rememberedSessionSeconds } from "./auth.js";
 import * as repo from "./repo.js";
 import { ledgerDate, reportMonth } from "./period.js";
+import { spendingFilter } from "./spending.js";
 import { dashboardPage } from "./pages/dashboard.js";
 import { floorsPage } from "./pages/floors.js";
 import { tenantsListPage, tenantNewPage, tenantProfilePage, tenantEditPage } from "./pages/tenants.js";
@@ -58,6 +59,17 @@ const formNotices = {
 
 function isDatabaseId(value) {
   return /^[1-9]\d*$/.test(value) && Number(value) <= 2147483647;
+}
+
+function monthlyReportFilters(searchParams) {
+  return { month: searchParams.get("month"), accountId: searchParams.get("accountId"), spending: searchParams.get("spending") };
+}
+
+function expenseReportPath({ expenseDate, accountId, spendingType }) {
+  const params = new URLSearchParams({ month: reportMonth(expenseDate?.slice(0, 7)).month });
+  if (isDatabaseId(accountId)) params.set("accountId", accountId);
+  if (spendingFilter(spendingType)) params.set("spending", spendingType);
+  return `/expenses?${params}`;
 }
 
 async function sendComplaints(res, user, { status = 200, draft, flash } = {}) {
@@ -240,7 +252,7 @@ const server = http.createServer(async (req, res) => {
           emergencyName: form.emergencyName, emergencyPhone: form.emergencyPhone, emergencyRelation: form.emergencyRelation,
           occupation: form.occupation, idProofType: "Aadhaar", idProofNumber: form.idProofNumber,
           joiningDate: form.joiningDate, monthlyRent: form.monthlyRent, depositAmount: form.depositAmount, billingType: form.billingType,
-          depositPaidDate: form.joiningDate, rentDueDay: form.rentDueDay,
+          trackDeposit: true, rentDueDay: form.rentDueDay,
         });
         return redirect(res, `/tenants/${t.id}`);
       } catch (e) {
@@ -273,15 +285,16 @@ const server = http.createServer(async (req, res) => {
     if (vacateMatch && req.method === "POST") {
       const form = await parseForm(req);
       const today = ledgerDate();
-      await repo.vacateTenant(vacateMatch[1], {
-        vacateDate: form.vacateDate || today,
-        // Deposit refund is captured right here at vacate time (most PGs settle
-        // it the same day), but isn't required — leaving it blank/0 is fine,
-        // and it can be filled in or corrected afterward from the profile
-        // page's own "Refund" edit popover (edit-deposit-refund, below).
-        refundAmount: form.refundAmount,
-        refundDate: form.refundDate || form.vacateDate || today,
-      });
+      try {
+        await repo.vacateTenant(vacateMatch[1], {
+          vacateDate: form.vacateDate || today, refundAmount: form.refundAmount, refundAccountId: form.refundAccountId,
+          refundDate: form.refundDate || form.vacateDate || today,
+        });
+      } catch (e) {
+        const body = await tenantProfilePage(vacateMatch[1]);
+        if (!body) { res.writeHead(404); return res.end("Not found"); }
+        return sendHtml(res, 400, layout({ title: "Tenant", active: "/tenants", user, body, flash: { kind: "bad", text: e.message } }));
+      }
       return redirect(res, `/tenants/${vacateMatch[1]}`);
     }
     // "Give notice" deliberately does NOT touch tenants.status — see the
@@ -311,9 +324,13 @@ const server = http.createServer(async (req, res) => {
     if (editRefundMatch && req.method === "POST") {
       const form = await parseForm(req);
       try {
-        await repo.updateDepositRefund(editRefundMatch[1], { refundAmount: form.refundAmount, refundDate: form.refundDate });
+        await repo.updateDepositRefund(editRefundMatch[1], {
+          refundAmount: form.refundAmount, refundDate: form.refundDate, refundAccountId: form.refundAccountId,
+        });
       } catch (e) {
-        console.error("edit-deposit-refund:", e.message);
+        const body = await tenantProfilePage(editRefundMatch[1]);
+        if (!body) { res.writeHead(404); return res.end("Not found"); }
+        return sendHtml(res, 400, layout({ title: "Tenant", active: "/tenants", user, body, flash: { kind: "bad", text: e.message } }));
       }
       return redirect(res, `/tenants/${editRefundMatch[1]}`);
     }
@@ -387,7 +404,12 @@ const server = http.createServer(async (req, res) => {
     const voidPayMatch = path.match(/^\/payments\/(\d+)\/void$/);
     if (voidPayMatch && req.method === "POST") {
       const form = await parseForm(req);
-      await repo.voidPayment(voidPayMatch[1], form.reason || "Voided by owner");
+      try {
+        await repo.voidPayment(voidPayMatch[1], form.reason || "Voided by owner");
+      } catch (error) {
+        console.error("void-payment:", error.message);
+        return redirect(res, localRedirect("/rent", form.redirectTo, "payment-reversal-unavailable"));
+      }
       return redirect(res, form.redirectTo || `/tenants/${form.tenantId}`);
     }
     const editPayMatch = path.match(/^\/payments\/(\d+)\/edit$/);
@@ -488,7 +510,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/accounts" && req.method === "GET") {
-      const body = await accountsPage({ month: url.searchParams.get("month"), accountId: url.searchParams.get("accountId") });
+      const body = await accountsPage({ ...monthlyReportFilters(url.searchParams), chartMonth: url.searchParams.get("chartMonth") });
       return sendHtml(res, 200, layout({ title: "Accounts", active: "/accounts", user, body }));
     }
     if (path === "/accounts" && req.method === "POST") {
@@ -539,32 +561,40 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/expenses" && req.method === "GET") {
-      const body = await expensesPage({ accountId: url.searchParams.get("accountId"), month: url.searchParams.get("month") });
+      const body = await expensesPage(monthlyReportFilters(url.searchParams));
       return sendHtml(res, 200, layout({ title: "Expenses", active: "/expenses", user, body }));
     }
     if (path === "/expenses" && req.method === "POST") {
       const form = await parseForm(req);
+      const spendingType = form.spendingType ?? "pg";
       try {
-        await repo.createExpense({ accountId: form.accountId, category: form.category, amount: form.amount, expenseDate: form.expenseDate, note: form.note, requestId: form.requestId });
-        const period = reportMonth(form.expenseDate?.slice(0, 7));
-        const params = new URLSearchParams({ month: period.month });
-        if (/^\d+$/.test(form.filterAccountId || "")) params.set("accountId", form.filterAccountId);
-        return redirect(res, `/expenses?${params}`);
+        await repo.createExpense({ accountId: form.accountId, category: form.category, amount: form.amount,
+          expenseDate: form.expenseDate, note: form.note, requestId: form.requestId, spendingType });
+        const accountId = isDatabaseId(form.filterAccountId) ? form.accountId : null;
+        return redirect(res, expenseReportPath({
+          expenseDate: form.expenseDate, accountId, spendingType: spendingFilter(form.filterSpending) ? spendingType : null,
+        }));
       } catch (e) {
-        const body = await expensesPage({ accountId: form.filterAccountId, month: form.reportMonth });
+        const body = await expensesPage({ accountId: form.filterAccountId, month: form.reportMonth, spending: form.filterSpending });
         return sendHtml(res, 200, layout({ title: "Expenses", active: "/expenses", user, body, flash: { kind: "bad", text: e.message } }));
       }
     }
     const expEditMatch = path.match(/^\/expenses\/(\d+)\/edit$/);
     if (expEditMatch && req.method === "POST") {
       const form = await parseForm(req);
+      const destination = new URL(localRedirect("/expenses", form.redirectTo), "http://pgledger.local");
+      const filters = monthlyReportFilters(destination.searchParams);
       try {
-        await repo.updateExpense(expEditMatch[1], { category: form.category, amount: form.amount, expenseDate: form.expenseDate, accountId: form.accountId, note: form.note });
+        const expense = await repo.updateExpense(expEditMatch[1], form);
+        return redirect(res, expenseReportPath({
+          expenseDate: expense.expense_date,
+          accountId: isDatabaseId(filters.accountId) ? expense.account_id : null,
+          spendingType: spendingFilter(filters.spending) ? expense.spending_type : null,
+        }));
       } catch (e) {
-        const body = await expensesPage({ accountId: url.searchParams.get("accountId"), month: url.searchParams.get("month") });
+        const body = await expensesPage(filters);
         return sendHtml(res, 200, layout({ title: "Expenses", active: "/expenses", user, body, flash: { kind: "bad", text: e.message } }));
       }
-      return redirect(res, localRedirect("/expenses", form.redirectTo));
     }
     const expDeleteMatch = path.match(/^\/expenses\/(\d+)\/delete$/);
     if (expDeleteMatch && req.method === "POST") {

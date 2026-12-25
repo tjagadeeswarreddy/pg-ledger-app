@@ -1,16 +1,29 @@
 import { money, escapeHtml, icon, ICON, monthFilter, requestIdField } from "../render.js";
 import * as repo from "../repo.js";
 import { ledgerDate, reportMonth } from "../period.js";
+import { spendingFilter, spendingLabels } from "../spending.js";
 
-export async function expensesPage({ accountId, month } = {}) {
+function spendingSelect(selected) {
+  const options = Object.entries(spendingLabels).map(([value, label]) =>
+    `<option value="${value}"${value === selected ? " selected" : ""}>${label}</option>`).join("");
+  return `<label class="field"><span>Spending type</span><select name="spendingType">${options}</select></label>`;
+}
+
+export async function expensesPage({ accountId, month, spending } = {}) {
   const period = reportMonth(month);
   const accounts = await repo.listAllAccounts();
   const selected = accounts.find((a) => String(a.id) === String(accountId));
-  const expenses = await repo.listExpenses({ accountId: selected?.id, period });
+  const selectedSpending = spendingFilter(spending);
+  const expenses = await repo.listExpenses({ accountId: selected?.id, period, spendingType: selectedSpending });
   const activeAccounts = accounts.filter((a) => a.is_active === "t" || a.is_active === true);
   const accountOptions = activeAccounts.map((a) => `<option value="${a.id}" ${a.id === selected?.id ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("");
-  const href = (id) => `/expenses?month=${period.month}${id ? `&accountId=${id}` : ""}`;
-  const redirectTo = escapeHtml(href(selected?.id));
+  const href = (id, type = selectedSpending) => {
+    const params = new URLSearchParams({ month: period.month });
+    if (id) params.set("accountId", id);
+    if (type) params.set("spending", type);
+    return escapeHtml(`/expenses?${params}`);
+  };
+  const redirectTo = href(selected?.id);
 
   const rows = expenses.map((e) => {
     const cb = `exp-edit-${e.id}`;
@@ -19,8 +32,9 @@ export async function expensesPage({ accountId, month } = {}) {
     <tr>
       <td data-label="Date">${e.expense_date}</td>
       <td data-label="Category">${escapeHtml(e.category)}</td>
+      <td data-label="Spending type">${spendingLabels[e.spending_type]}</td>
       <td class="num" data-label="Amount">${money(e.amount)}</td>
-      <td data-label="Account"><a href="${escapeHtml(href(e.account_id))}">${escapeHtml(e.account_name)}</a></td>
+      <td data-label="Account"><a href="${href(e.account_id)}">${escapeHtml(e.account_name)}</a></td>
       <td data-label="Note">${escapeHtml(e.note || "")}</td>
       <td data-label="">
         <div class="inline-edit">
@@ -36,6 +50,7 @@ export async function expensesPage({ accountId, month } = {}) {
           <form method="post" action="/expenses/${e.id}/edit" class="ie-form popover">
             <input type="hidden" name="redirectTo" value="${redirectTo}">
             <label class="field"><span>Date</span><input type="date" name="expenseDate" value="${e.expense_date}" required></label>
+            ${spendingSelect(e.spending_type)}
             <label class="field"><span>Category</span><input name="category" value="${escapeHtml(e.category)}" required></label>
             <label class="field"><span>Amount</span><input type="number" name="amount" value="${e.amount}" required></label>
             <label class="field"><span>Account</span><select name="accountId">${acctOptionsForRow}</select></label>
@@ -58,8 +73,11 @@ export async function expensesPage({ accountId, month } = {}) {
   // form — a new expense can still be logged against any account regardless
   // of which one you're currently filtered to.
   const acctTabs = [`<a href="${href()}" class="${!selected ? "active" : ""}">All accounts</a>`]
-    .concat(accounts.map((a) => `<a href="${escapeHtml(href(a.id))}" class="${selected?.id === a.id ? "active" : ""}">${escapeHtml(a.name)}</a>`))
+    .concat(accounts.map((a) => `<a href="${href(a.id)}" class="${selected?.id === a.id ? "active" : ""}">${escapeHtml(a.name)}</a>`))
     .join("");
+  const spendingTabs = [[null, "All spending"], ...Object.entries(spendingLabels)].map(([value, label]) =>
+    `<a href="${href(selected?.id, value)}"${value === selectedSpending ? ' class="active" aria-current="page"' : ""}>${label}</a>`
+  ).join("");
   const filteredAccountName = selected?.name;
 
   return `
@@ -70,8 +88,10 @@ export async function expensesPage({ accountId, month } = {}) {
         <form method="post" action="/expenses" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:flex-end;">
           ${requestIdField()}
           <input type="hidden" name="filterAccountId" value="${selected?.id || ""}">
+          <input type="hidden" name="filterSpending" value="${selectedSpending || ""}">
           <input type="hidden" name="reportMonth" value="${period.month}">
           <label class="field"><span>Date</span><input type="date" name="expenseDate" value="${ledgerDate()}" required></label>
+          ${spendingSelect(selectedSpending || "pg")}
           <label class="field"><span>Category</span><input name="category" placeholder="Electricity, WiFi, salary…" required style="width:180px;"></label>
           <label class="field"><span>Amount</span><input type="number" name="amount" required style="width:120px;"></label>
           <label class="field"><span>Paid from</span><select name="accountId">${accountOptions}</select></label>
@@ -80,13 +100,14 @@ export async function expensesPage({ accountId, month } = {}) {
         </form>
       </details>
     </div>
-    ${monthFilter("/expenses", period, { accountId: selected?.id })}
-    <div class="tabs">${acctTabs}</div>
+    ${monthFilter("/expenses", period, { accountId: selected?.id, spending: selectedSpending })}
+    <nav class="tabs" aria-label="Spending type">${spendingTabs}</nav>
+    <nav class="tabs" aria-label="Expense accounts">${acctTabs}</nav>
     <div class="card" style="padding:6px 20px;">
       <table class="responsive">
-        <thead><tr><th>Date</th><th>Category</th><th class="num">Amount</th><th>Account</th><th>Note</th><th></th></tr></thead>
-        <tbody>${rows || `<tr><td colspan="6" style="color:var(--ink-faint);padding:14px 0;">No expenses${filteredAccountName ? ` from ${escapeHtml(filteredAccountName)}` : ""} in ${period.label}.</td></tr>`}</tbody>
-        ${expenses.length ? `<tfoot><tr style="font-weight:700;"><td colspan="2" data-label="">Total</td><td class="num" data-label="Total">${money(total)}</td><td colspan="3" data-label=""></td></tr></tfoot>` : ""}
+        <thead><tr><th>Date</th><th>Category</th><th>Spending type</th><th class="num">Amount</th><th>Account</th><th>Note</th><th></th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="7" style="color:var(--ink-faint);padding:14px 0;">No matching spending${filteredAccountName ? ` from ${escapeHtml(filteredAccountName)}` : ""} in ${period.label}.</td></tr>`}</tbody>
+        ${expenses.length ? `<tfoot><tr style="font-weight:700;"><td colspan="3" data-label="">Total</td><td class="num" data-label="Total">${money(total)}</td><td colspan="3" data-label=""></td></tr></tfoot>` : ""}
       </table>
     </div>
   `;

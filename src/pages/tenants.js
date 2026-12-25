@@ -259,7 +259,7 @@ export async function tenantNewPage() {
       <div class="grid3">
         <label class="field"><span>Joining date</span><input type="date" name="joiningDate" required value="${ledgerDate()}"></label>
         <label class="field"><span>Monthly rent</span><input type="number" name="monthlyRent" id="rentInput" required></label>
-        <label class="field"><span>Deposit paid</span><input type="number" name="depositAmount" value="2000"></label>
+        <label class="field"><span>Deposit due</span><input type="number" name="depositAmount" min="0" step="1" value="2000"></label>
       </div>
       <div class="grid3">
         <label class="field"><span>Stay type</span><select name="billingType" id="billingType">
@@ -328,7 +328,7 @@ export async function tenantNewPage() {
 }
 
 export async function tenantEditPage(id) {
-  const t = await repo.getTenant(id);
+  const [t, deposit] = await Promise.all([repo.getTenant(id), repo.getTenantDeposit(id)]);
   if (!t) return null;
   // Only active rooms are offered for reassignment — except the tenant's own
   // current room, kept in the list even if it was deactivated since, so this
@@ -370,7 +370,8 @@ export async function tenantEditPage(id) {
       <div class="grid3">
         <label class="field"><span>Joining date</span><input type="date" name="joiningDate" required value="${t.joining_date}"></label>
         <label class="field"><span>Monthly rent</span><input type="number" name="monthlyRent" id="rentInput" required value="${t.monthly_rent}"></label>
-        <label class="field"><span>Deposit paid</span><input type="number" name="depositAmount" value="${t.deposit_amount}"></label>
+        <label class="field"><span>${deposit ? "Deposit amount" : "Deposit paid"}</span><input type="number" name="depositAmount"
+          ${deposit ? `min="${deposit.paid_amount}" step="1"` : ""} value="${t.deposit_amount}"></label>
       </div>
       <div class="grid3">
         <label class="field"><span>Stay type</span><select name="billingType" id="billingType">
@@ -432,9 +433,25 @@ export async function tenantEditPage(id) {
 export async function tenantProfilePage(id, { phoneInput } = {}) {
   const t = await repo.getTenant(id);
   if (!t) return null;
-  const charges = await repo.listChargesForTenant(id);
-  const payments = await query(`SELECT p.*, a.name AS account_name FROM payments p JOIN accounts a ON a.id = p.account_id WHERE p.tenant_id = ${Number(id)} ORDER BY p.pay_date DESC LIMIT 20`);
-  const accounts = await repo.listAccountsWithBalance();
+  const [rentCharges, deposit, payments, allAccounts] = await Promise.all([
+    repo.listChargesForTenant(id),
+    repo.getTenantDeposit(id),
+    query(`SELECT p.*, a.name AS account_name, rc.charge_type
+      FROM payments p JOIN accounts a ON a.id = p.account_id LEFT JOIN rent_charges rc ON rc.id = p.rent_charge_id
+      WHERE p.tenant_id = $1 ORDER BY p.pay_date DESC, p.id DESC LIMIT 20`, [id]),
+    repo.listAllAccounts(),
+  ]);
+  const charges = deposit && Number(deposit.expected_amount) > 0 ? [deposit, ...rentCharges] : rentCharges;
+  const collectedDeposit = deposit ? Number(deposit.paid_amount) : Number(t.deposit_amount);
+  const remainingDeposit = deposit?.status === "active" ? Math.max(Number(deposit.expected_amount) - collectedDeposit, 0) : 0;
+  const accounts = allAccounts.filter((a) => a.is_active === "t" || a.is_active === true);
+  const refundOptions = allAccounts.filter((a) => accounts.includes(a) || a.id === t.deposit_refund_account_id);
+  const refundAccount = allAccounts.find((a) => a.id === t.deposit_refund_account_id);
+  const refundAccountField = deposit && (collectedDeposit > 0 || refundAccount) ? `
+    <label class="field"><span>Refund from</span><select name="refundAccountId">
+      <option value="">Select account</option>
+      ${refundOptions.map((a) => `<option value="${a.id}"${a.id === t.deposit_refund_account_id ? " selected" : ""}>${escapeHtml(a.name)}</option>`).join("")}
+    </select></label>` : "";
   const redirectTo = `/tenants/${id}`;
   const acctOptions = accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("");
   const modeOptions = `<option value="upi">UPI</option><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="cheque">Cheque</option>`;
@@ -445,6 +462,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
   // actually collected, so every unpaid row used to show a flat "Active" pill.
   const today = ledgerDate();
   const chargeRows = charges.map((c) => {
+    const isDeposit = c.charge_type === "deposit";
     const exp = Number(c.expected_amount);
     const paid = Number(c.paid_amount);
     const outstanding = c.status === "waived" ? 0 : Math.max(exp - paid, 0);
@@ -483,7 +501,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
             </div>
           </form>
         </div>` : ""}
-        <div class="inline-edit">
+        ${isDeposit ? "" : `<div class="inline-edit">
           <input type="checkbox" id="${editCb}" class="ie-toggle">
           <label for="${editCb}" class="icon-btn ghost" title="Edit amount">${icon(ICON.pencil, 13)}</label>
           <form method="post" action="/rent/${c.id}/edit-amount" class="ie-form popover">
@@ -495,7 +513,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
               <label for="${editCb}" class="icon-btn bad" title="Cancel">${icon(ICON.x, 13)}</label>
             </div>
           </form>
-        </div>
+        </div>`}
         <div class="inline-edit">
           <input type="checkbox" id="${waiveCb}" class="ie-toggle">
           <label for="${waiveCb}" class="icon-btn ghost" title="Waive this due">${icon(ICON.waive, 13)}</label>
@@ -513,7 +531,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
 
     return `
     <tr>
-      <td data-label="Period">${c.service_date || `${c.period_year}-${String(c.period_month).padStart(2, "0")}`}</td>
+      <td data-label="Period">${isDeposit ? `Deposit · ${c.due_date}` : c.service_date || `${c.period_year}-${String(c.period_month).padStart(2, "0")}`}</td>
       <td class="num" data-label="Expected">${money(exp)}${adjusted ? `<div style="font-size:11px;color:var(--ink-faint);margin-top:2px;" title="${escapeHtml(c.adjusted_reason || "")}">was ${money(c.original_amount)}</div>` : ""}</td>
       <td class="num" data-label="Outstanding" style="color:${outstanding > 0 ? "var(--bad)" : "var(--ink-faint)"};">${money(outstanding)}</td>
       <td data-label="Status">${statusPill}</td>
@@ -546,7 +564,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
     <tr>
       <td data-label="Date">${p.pay_date}</td>
       <td class="num" data-label="Amount">${money(p.amount)}</td>
-      <td data-label="Via">${escapeHtml(p.mode)} · ${escapeHtml(p.account_name)}</td>
+      <td data-label="Via">${escapeHtml(p.mode)} · ${escapeHtml(p.account_name)}${p.charge_type === "deposit" ? " · Deposit" : ""}</td>
       <td data-label="Status">${p.status === "voided" ? pill("Voided", "bad") : pill("Active", "good")}</td>
       <td data-label="">
         <div class="row-actions">
@@ -570,7 +588,9 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
       <span class="ie-view"><label for="vacate-toggle" class="btn danger" style="cursor:pointer;">Vacate</label></span>
       <form method="post" action="/tenants/${t.id}/vacate" class="ie-form popover" style="width:240px;">
         <label class="field"><span>Vacate date</span><input type="date" name="vacateDate" value="${today}" required></label>
-        <label class="field"><span>Deposit refund amount</span><input type="number" name="refundAmount" value="${t.deposit_amount}"></label>
+        <label class="field"><span>Deposit refund amount</span><input type="number" name="refundAmount" min="0"
+          ${deposit ? `max="${collectedDeposit}"` : ""} value="${collectedDeposit}"></label>
+        ${refundAccountField}
         <label class="field"><span>Refund date</span><input type="date" name="refundDate" value="${today}"></label>
         <div style="font-size:11px;color:var(--ink-faint);">Leave the refund at 0 if it isn't settled yet — it can be entered later from the Details card.</div>
         <div class="popover-actions">
@@ -651,18 +671,24 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
           <div><span class="lbl">Rent due day</span><br>${ordinal(t.rent_due_day || 5)} of every month</div>
           <div>
             <span class="lbl">Deposit</span><br>
-            <span class="mono">${money(t.deposit_amount)}</span> ${t.deposit_paid_date ? `paid ${t.deposit_paid_date}` : ""}
+            <span class="mono">${money(t.deposit_amount)}</span>
+            ${deposit ? (Number(deposit.expected_amount) > 0 ? `
+              <div>${money(collectedDeposit)} collected${deposit.status === "waived" ? " · Balance waived" :
+              remainingDeposit ? ` · ${money(remainingDeposit)} due` : deposit.last_paid_on ? ` · Paid ${deposit.last_paid_on}` : ""}</div>` : "")
+              : t.deposit_paid_date ? `paid ${t.deposit_paid_date}` : ""}
             ${t.status === "vacated" ? `
             <div style="margin-top:4px;">
               <span class="lbl">Refund</span><br>
               <div class="inline-edit" style="display:inline-flex;align-items:center;gap:6px;">
                 <input type="checkbox" id="refund-ed" class="ie-toggle">
                 <span class="ie-view" style="display:inline-flex;align-items:center;gap:6px;">
-                  <span class="mono">${hasValue(t.deposit_refund_amount) ? money(t.deposit_refund_amount) : "₹0"}</span>${hasValue(t.deposit_refund_date) ? ` <span style="color:var(--ink-faint);">on ${t.deposit_refund_date}</span>` : ""}
+                  <span class="mono">${hasValue(t.deposit_refund_amount) ? money(t.deposit_refund_amount) : "₹0"}</span>${hasValue(t.deposit_refund_date) ? ` <span style="color:var(--ink-faint);">on ${t.deposit_refund_date}${refundAccount ? ` · ${escapeHtml(refundAccount.name)}` : ""}</span>` : ""}
                   <label for="refund-ed" class="icon-btn ghost" title="Edit deposit refund">${icon(ICON.pencil, 12)}</label>
                 </span>
                 <form method="post" action="/tenants/${t.id}/edit-deposit-refund" class="ie-form popover">
-                  <label class="field"><span>Refund amount</span><input type="number" name="refundAmount" value="${hasValue(t.deposit_refund_amount) ? t.deposit_refund_amount : t.deposit_amount}" required></label>
+                  <label class="field"><span>Refund amount</span><input type="number" name="refundAmount" min="0"
+                    ${deposit ? `max="${collectedDeposit}"` : ""} value="${hasValue(t.deposit_refund_amount) ? t.deposit_refund_amount : collectedDeposit}" required></label>
+                  ${refundAccountField}
                   <label class="field"><span>Refund date</span><input type="date" name="refundDate" value="${hasValue(t.deposit_refund_date) ? t.deposit_refund_date : today}"></label>
                   <div class="popover-actions">
                     <button type="submit" class="icon-btn good" title="Save">${icon(ICON.check, 13)}</button>
@@ -676,7 +702,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
         </div>
       </div>
       <div class="card" style="flex:1;padding:18px 20px;">
-        <h2>Rent charge history</h2>
+        <h2>${deposit ? "Rent and deposit dues" : "Rent charge history"}</h2>
         ${addDueForm}
         <table class="responsive"><thead><tr><th>Period</th><th class="num">Expected</th><th class="num">Outstanding</th><th>Status</th><th></th></tr></thead><tbody>${chargeRows || `<tr><td colspan="5" style="color:var(--ink-faint);">No charges yet.</td></tr>`}</tbody></table>
       </div>

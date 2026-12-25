@@ -1,10 +1,17 @@
 import { escapeHtml, money } from "../render.js";
 import { reportMonth } from "../period.js";
+import { spendingLabels } from "../spending.js";
 
 const shortMonth = new Intl.DateTimeFormat("en-IN", { month: "short", timeZone: "UTC" });
 const compactMoney = new Intl.NumberFormat("en-IN", {
-  style: "currency", currency: "INR", notation: "compact", maximumFractionDigits: 1,
+  style: "currency", currency: "INR", notation: "compact", minimumFractionDigits: 0, maximumFractionDigits: 1,
 });
+
+const cashFlowSeries = [
+  { key: "income", label: "Rent received", className: "cash-flow-income" },
+  { key: "pg", label: spendingLabels.pg, className: "cash-flow-expense" },
+  { key: "personal", label: spendingLabels.personal, className: "cash-flow-personal" },
+];
 
 function axisBound(amount) {
   if (!amount) return 0;
@@ -12,38 +19,47 @@ function axisBound(amount) {
   return Math.ceil(amount / step) * step;
 }
 
-export function cashFlowChart({ rows, period, accounts, accountId }) {
-  const months = rows.map(({ month, income, expenses }) => ({
-    period: reportMonth(month),
-    income: Number(income),
-    expenses: Number(expenses),
-    net: Number(income) - Number(expenses),
-  }));
-  const values = months.flatMap(({ income, expenses }) => [income, expenses]);
+export function cashFlowChart({ rows, period, accounts, accountId, spending }) {
+  const months = rows.map((row) => {
+    const income = Number(row.income);
+    const pg = Number(row.pg_expenses);
+    const personal = Number(row.personal_spending);
+    return { period: reportMonth(row.month), income, pg, personal, profit: income - pg, remaining: income - pg - personal };
+  });
+  const visibleSeries = cashFlowSeries.filter(({ key }) => key === "income" || !spending || key === spending);
+  const showProfit = spending === "pg";
+  const monthlyLabel = showProfit ? "PG profit" : "After personal spending";
+  const values = months.flatMap(({ income, pg, personal }) => [income, pg, personal]);
   const ceiling = axisBound(Math.max(0, ...values));
   const floor = -axisBound(-Math.min(0, ...values));
   const range = ceiling - floor || 1;
   const position = (amount) => (amount - floor) / range * 100;
   const ticks = [...new Set([floor, 0, ceiling, floor === 0 ? ceiling / 2 : 0])].sort((a, b) => a - b);
   const selected = months.find((month) => month.period.month === period.month);
+  const windowEnd = months.at(-1).period;
 
   const monthLinks = months.map((month) => {
-    const href = new URLSearchParams({ month: month.period.month });
+    const href = new URLSearchParams({ month: month.period.month, chartMonth: windowEnd.month });
     if (accountId) href.set("accountId", accountId);
-    const label = `Open ${month.period.label} breakdown. Rent received ${money(month.income)}. Expenses ${money(month.expenses)}. Net cash flow ${money(month.net)}.`;
+    if (spending) href.set("spending", spending);
+    const monthlyAmount = showProfit ? month.profit : month.remaining;
+    const label = [
+      `Open ${month.period.label} breakdown`,
+      ...visibleSeries.map(({ key, label }) => `${label} ${money(month[key])}`),
+      `${monthlyLabel} ${money(monthlyAmount)}`,
+    ].join(". ");
     const bar = (className, amount) => `
       <span class="cash-flow-track"><span class="cash-flow-bar ${className}"
         style="--bar-start:${position(Math.min(0, amount))}%;--bar-size:${Math.abs(amount) / range * 100}%"></span></span>`;
     return `
-      <a class="cash-flow-month" href="/accounts?${escapeHtml(href.toString())}#account-month-summary"
+      <a class="cash-flow-month" href="/accounts?${escapeHtml(href.toString())}"
         aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"
         ${month === selected ? 'aria-current="true"' : ""}>
         <span class="cash-flow-bars" aria-hidden="true">
-          ${bar("cash-flow-income", month.income)}
-          ${bar("cash-flow-expense", month.expenses)}
+          ${visibleSeries.map(({ key, className }) => bar(className, month[key])).join("")}
         </span>
         <span class="cash-flow-month-label">${shortMonth.format(new Date(`${month.period.start}T00:00:00Z`))}</span>
-        <span class="cash-flow-month-net">${compactMoney.format(month.net)}</span>
+        <span class="cash-flow-month-net">${compactMoney.format(monthlyAmount)}</span>
       </a>`;
   }).join("");
 
@@ -51,31 +67,40 @@ export function cashFlowChart({ rows, period, accounts, accountId }) {
     const inactive = account.is_active !== "t" && account.is_active !== true;
     return `<option value="${account.id}"${String(account.id) === accountId ? " selected" : ""}>${escapeHtml(account.name)}${inactive ? " (inactive)" : ""}</option>`;
   }).join("");
+  const spendingOptions = Object.entries(spendingLabels).map(([value, label]) =>
+    `<option value="${value}"${value === spending ? " selected" : ""}>${label}</option>`
+  ).join("");
 
   return `
     <section class="card cash-flow" aria-labelledby="cash-flow-heading">
       <header class="cash-flow-header">
         <div>
           <h2 id="cash-flow-heading">Monthly cash flow</h2>
-          <p class="cash-flow-period">${months[0].period.label} – ${period.label}</p>
+          <p class="cash-flow-period">${months[0].period.label} – ${windowEnd.label}</p>
         </div>
         <form method="get" action="/accounts" class="cash-flow-filter">
           <input type="hidden" name="month" value="${period.month}">
+          <input type="hidden" name="chartMonth" value="${windowEnd.month}">
           <label class="field"><span>Account</span>
             <select name="accountId"><option value="">All accounts</option>${accountOptions}</select>
+          </label>
+          <label class="field"><span>Spending</span>
+            <select name="spending"><option value="">All spending</option>${spendingOptions}</select>
           </label>
           <button type="submit" class="btn">Apply</button>
         </form>
       </header>
-      <dl class="cash-flow-totals" aria-label="${period.label} cash flow">
+      <h3 class="cash-flow-selection" id="cash-flow-selection">${period.label} totals</h3>
+      <dl class="cash-flow-totals" aria-labelledby="cash-flow-selection">
         <div><dt>Rent received</dt><dd>${money(selected.income)}</dd></div>
-        <div><dt>Expenses</dt><dd>${money(selected.expenses)}</dd></div>
-        <div><dt>Net cash flow</dt><dd class="${selected.net < 0 ? "cash-flow-negative" : ""}">${money(selected.net)}</dd></div>
+        <div><dt>PG expenses</dt><dd>${money(selected.pg)}</dd></div>
+        <div><dt>PG profit</dt><dd class="${selected.profit < 0 ? "cash-flow-negative" : ""}">${money(selected.profit)}</dd></div>
+        <div><dt>Personal spending</dt><dd>${money(selected.personal)}</dd></div>
+        <div><dt>Left after personal spending</dt><dd class="${selected.remaining < 0 ? "cash-flow-negative" : ""}">${money(selected.remaining)}</dd></div>
       </dl>
       <div class="cash-flow-legend" aria-hidden="true">
-        <span><i class="cash-flow-income"></i>Rent received</span>
-        <span><i class="cash-flow-expense"></i>Expenses</span>
-        <span>Net by month</span>
+        ${visibleSeries.map(({ label, className }) => `<span><i class="${className}"></i>${label}</span>`).join("")}
+        <span>${monthlyLabel} by month</span>
       </div>
       ${!ceiling && !floor ? '<p class="cash-flow-period">No rent receipts or expenses in this period.</p>' : ""}
       <div class="cash-flow-chart" style="--month-count:${months.length};--zero:${position(0)}%">

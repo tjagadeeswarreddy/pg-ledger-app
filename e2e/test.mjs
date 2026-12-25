@@ -291,7 +291,7 @@ async function login(page) {
 
   // 6. Add a new tenant (free bed: room G02, bed 3)
   await page.goto(`${BASE}/tenants/new`);
-  const depositInput = page.getByLabel("Deposit paid");
+  const depositInput = page.getByLabel("Deposit due");
   check("Add Tenant defaults the deposit to ₹2,000", await depositInput.inputValue() === "2000");
   await depositInput.fill("2750");
   const g02Value = await page.locator("#roomSel option", { hasText: "G02" }).getAttribute("value");
@@ -317,9 +317,13 @@ async function login(page) {
   const detailsCard = page.locator('.card', { has: page.locator('h2', { hasText: "Details" }) });
   const savedDeposit = detailsCard.getByText("Deposit", { exact: true }).locator("..").locator(":scope > .mono");
   check("New tenant profile shows the amount entered for the deposit", await savedDeposit.innerText() === "₹2,750");
+  const chargeCard = page.locator('.card', { has: page.getByRole("heading", { name: "Rent and deposit dues" }) });
+  const depositChargeRow = chargeCard.locator("tbody tr", { hasText: /Deposit ·/ });
+  check("The new tenant has a separate deposit due for ₹2,750", await depositChargeRow.locator('td[data-label="Outstanding"]').innerText() === "₹2,750");
   await page.goto(`${afterAddUrl}/edit`);
+  const editDepositInput = page.getByLabel("Deposit amount");
   await page.selectOption("#roomSel", g01Value);
-  check("Selecting a ₹6,500 room on Edit Tenant preserves the deposit", await depositInput.inputValue() === "2750");
+  check("Selecting a ₹6,500 room on Edit Tenant preserves the deposit", await editDepositInput.inputValue() === "2750");
   await page.selectOption("#roomSel", g02Value);
   await page.selectOption("#bedSel", "3");
   await page.getByRole("button", { name: "Save changes" }).click();
@@ -332,6 +336,11 @@ async function login(page) {
   await detailsCard.getByRole("button", { name: "Save phone" }).click();
   check("Updating just the phone saves a leading zero and preserves the deposit",
     (await detailsCard.innerText()).includes("09000000009") && await savedDeposit.innerText() === "₹2,750");
+  await depositChargeRow.locator('label[title="Record a payment"]').click();
+  const depositPayment = depositChargeRow.locator('form[action$="/pay"]');
+  await depositPayment.locator('select[name="accountId"]').selectOption({ label: "Cash" });
+  await depositPayment.locator('button[title="Save payment"]').click();
+  check("Collecting the deposit clears only the deposit balance", await depositChargeRow.locator('td[data-label="Outstanding"]').innerText() === "₹0");
 
   // 6b2. Quick inline edit of Monthly rent from the Details card (a lighter-weight
   // sibling to the full Edit Tenant form) — only future auto-generated charges
@@ -344,7 +353,6 @@ async function login(page) {
   check("Editing monthly rent from the tenant profile's Details card updates the figure shown", (await detailsCardAfter.innerText()).includes("8,888"));
 
   // 6c. Add / edit / waive / reinstate a due, directly from the tenant profile page
-  const chargeCard = page.locator('.card', { has: page.locator('h2', { hasText: "Rent charge history" }) });
   await chargeCard.locator('summary', { hasText: "+ Add due" }).click();
   await chargeCard.locator('select[name="month"]').selectOption("3");
   await chargeCard.locator('input[name="year"]').fill("2027");
@@ -353,7 +361,7 @@ async function login(page) {
   await shot(page, "05b-tenant-add-due.png");
   const dueRow = page.locator('.card table tbody tr', { hasText: "2027-03" });
   check("Add due (from the tenant page) creates a new rent charge row for that month", await dueRow.count() === 1);
-  check("A freshly added, unpaid due shows as Overdue (not a bare 'Active' status)", (await dueRow.innerText()).includes("Overdue"));
+  check("A newly added rent charge shows its date-based status", (await dueRow.innerText()).includes(today < "2027-03-05" ? "Not due" : today === "2027-03-05" ? "Due" : "Overdue"));
 
   // Both the Edit-amount and Waive popovers live in the same row's DOM (just
   // hidden by the checkbox hack until opened), and both happen to have a
@@ -410,12 +418,23 @@ async function login(page) {
   check("Rent Collection page loads with charges", rentHtml.includes("Rent Collection") && rentHtml.includes("Overdue"));
 
   const mainTable = page.locator(".card table").first();
+  const expectedPositions = await mainTable.locator(".rent-expected-amount").evaluateAll((amounts) =>
+    amounts.map((amount) => amount.getBoundingClientRect().right));
+  check("All Expected amounts and the total share the same right edge",
+    expectedPositions.length > 1 && Math.max(...expectedPositions) - Math.min(...expectedPositions) < 0.5);
+  const rentDesktopViewport = page.viewportSize();
+  await page.setViewportSize({ width: 1100, height: rentDesktopViewport.height });
+  check("Rent Collection uses compact cards before the table would overflow",
+    await page.locator(".rent-cards").isVisible() && !(await mainTable.isVisible()) && await noHOverflow(page));
+  await page.setViewportSize(rentDesktopViewport);
   const searchableRentRow = mainTable.locator("tbody tr").filter({
     has: page.getByRole("link", { name: "Undo payment", exact: true }),
   }).first();
   const searchableRoom = (await searchableRentRow.locator('td[data-label="Room"]').innerText()).trim();
+  const searchableTenant = (await searchableRentRow.locator("a.card-id").innerText()).trim();
   const rentFilterForm = page.getByRole("form", { name: "Filter results" });
-  await rentFilterForm.getByRole("searchbox", { name: "Room number" }).fill(searchableRoom.toLowerCase());
+  const rentSearch = rentFilterForm.getByRole("searchbox", { name: "Tenant name or room number" });
+  await rentSearch.fill(searchableRoom.toLowerCase());
   await rentFilterForm.getByRole("button", { name: "Show results" }).click();
   await page.waitForLoadState("networkidle");
   const matchedRentRooms = await mainTable.locator('tbody td[data-label="Room"]').allInnerTexts();
@@ -427,6 +446,12 @@ async function login(page) {
     await undoPayment.getByRole("radio").count() > 0 && await undoPayment.getByRole("button", { name: "Confirm reversal" }).isVisible());
   await undoPayment.getByRole("link", { name: "Cancel" }).click();
   check("Cancelling Undo returns to the room search", new URL(page.url()).searchParams.get("q") === searchableRoom.toLowerCase());
+  await rentSearch.fill(searchableTenant.toUpperCase());
+  await rentFilterForm.getByRole("button", { name: "Show results" }).click();
+  await page.waitForLoadState("networkidle");
+  const matchedRentTenants = await mainTable.locator("tbody a.card-id").allInnerTexts();
+  check("Rent Collection also filters by tenant name without case sensitivity",
+    matchedRentTenants.length > 0 && matchedRentTenants.every((name) => name.trim() === searchableTenant));
   await rentFilterForm.getByRole("link", { name: "Clear search" }).click();
   await page.waitForLoadState("networkidle");
 
@@ -633,12 +658,13 @@ async function login(page) {
   const acctCardCount = await page.locator('.card .acct-name').count();
   check("Income by account table lists every account (same count as the cards below)", incomeRowCount === acctCardCount, `income rows=${incomeRowCount} cards=${acctCardCount}`);
 
-  const originalAccountMonth = await page.locator('input[name="month"]').inputValue();
+  const accountMonthControl = page.getByRole("form", { name: "Filter by month" }).locator('input[name="month"]');
+  const originalAccountMonth = await accountMonthControl.inputValue();
   await page.getByRole("link", { name: "Previous month" }).click();
-  const previousAccountMonth = await page.locator('input[name="month"]').inputValue();
+  const previousAccountMonth = await accountMonthControl.inputValue();
   check("Accounts can browse a prior month", previousAccountMonth < originalAccountMonth);
   await page.getByRole("link", { name: "Next month" }).click();
-  check("Accounts can return to the current month", await page.locator('input[name="month"]').inputValue() === originalAccountMonth);
+  check("Accounts can return to the current month", await accountMonthControl.inputValue() === originalAccountMonth);
 
   const cashFlow = page.getByRole("region", { name: "Monthly cash flow" });
   const monthLinks = cashFlow.getByRole("link", { name: /breakdown/ });
@@ -649,10 +675,24 @@ async function login(page) {
   await cashFlow.getByRole("button", { name: "Apply" }).click();
   check("Cash flow filters to Cash", new URL(page.url()).searchParams.get("accountId") === cashAccountId &&
     await page.locator("#account-month-summary tbody tr").count() === 1);
+  const chartMonths = await cashFlow.locator(".cash-flow-month-label").allTextContents();
   await monthLinks.nth(4).click();
   const chartSelection = new URL(page.url());
-  check("Selecting a chart month opens its breakdown and keeps the account", chartSelection.hash === "#account-month-summary" &&
-    chartSelection.searchParams.get("month") === previousAccountMonth && chartSelection.searchParams.get("accountId") === cashAccountId);
+  check("Selecting a chart month updates the breakdown and keeps the full chart visible",
+    chartSelection.hash === "" && chartSelection.searchParams.get("month") === previousAccountMonth &&
+    chartSelection.searchParams.get("chartMonth") === originalAccountMonth &&
+    chartSelection.searchParams.get("accountId") === cashAccountId &&
+    await page.locator("#account-month-summary h2").innerText() ===
+      `Income and expenses by account · ${reportMonth(previousAccountMonth).label}` &&
+    (await cashFlow.locator(".cash-flow-month-label").allTextContents()).join() === chartMonths.join());
+  await monthLinks.first().click();
+  check("Selecting the oldest visible month still shows the same six months",
+    (await cashFlow.locator(".cash-flow-month-label").allTextContents()).join() === chartMonths.join() &&
+    await monthLinks.first().getAttribute("aria-current") === "true");
+  await page.getByRole("link", { name: "Next month" }).click();
+  check("Next month advances the chart from the end of its six-month window",
+    await accountMonthControl.inputValue() === reportMonth(originalAccountMonth).next &&
+    (await cashFlow.locator(".cash-flow-month-label").allTextContents()).slice(0, 5).join() === chartMonths.slice(1).join());
   await page.goto(`${BASE}/accounts`);
 
   await page.getByRole("link", { name: "View ledger" }).first().click();
@@ -771,6 +811,23 @@ async function login(page) {
   await page.waitForLoadState("networkidle");
   check("Deleting an expense removes it from the active list", !(await page.content()).includes("E2E Test Expense (edited)"));
 
+  await page.locator("summary:has-text('Log an expense')").click();
+  const expenseForm = page.locator('form[action="/expenses"]');
+  await expenseForm.getByRole("combobox", { name: "Spending type" }).selectOption("personal");
+  await expenseForm.locator('input[name="category"]').fill("E2E Personal Spending");
+  await expenseForm.locator('input[name="amount"]').fill("700");
+  await expenseForm.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByRole("navigation", { name: "Spending type" }).getByRole("link", { name: "Personal spending" }).click();
+  const personalExpenseRow = page.locator("table tbody tr", { hasText: "E2E Personal Spending" });
+  check("Personal spending is saved and shown separately", await personalExpenseRow.locator('td[data-label="Spending type"]').innerText() === "Personal spending");
+  await page.goto(`${BASE}/accounts`);
+  await cashFlow.getByRole("combobox", { name: "Spending", exact: true }).selectOption("personal");
+  await cashFlow.getByRole("button", { name: "Apply", exact: true }).click();
+  check("The Personal spending chart shows personal bars while preserving the profit totals",
+    await cashFlow.locator(".cash-flow-bar.cash-flow-personal").count() === 6 &&
+    await cashFlow.locator(".cash-flow-bar.cash-flow-expense").count() === 0 &&
+    (await cashFlow.locator(".cash-flow-totals").innerText()).includes("Left after personal spending"));
+
   // 18. Give notice, cancel it, then vacate (with a deposit refund) the test
   // tenant we created — cleanup, and coverage for all three new actions.
   await page.goto(`${BASE}/tenants?status=active`);
@@ -812,23 +869,24 @@ async function login(page) {
 
     // 18c. Vacate and enter a refund amount different from the deposit.
     await page.locator('.ie-view label[for="vacate-toggle"]').click();
-    await page.locator('form[action$="/vacate"] input[name="refundAmount"]').fill("5000");
+    await page.locator('form[action$="/vacate"] input[name="refundAmount"]').fill("2500");
+    await page.locator('form[action$="/vacate"] select[name="refundAccountId"]').selectOption({ label: "Cash" });
     await page.locator('form[action$="/vacate"] button[title="Confirm vacate"]').click();
     await page.waitForLoadState("networkidle");
     await shot(page, "21-tenant-vacated.png");
     const vacatedProfileText = await page.content();
     check("Test tenant vacate action works", vacatedProfileText.includes("Vacated"));
-    check("The deposit refund entered at vacate time shows on the Details card", vacatedProfileText.includes("5,000"));
+    check("The deposit refund entered at vacate time shows on the Details card", vacatedProfileText.includes("2,500"));
 
     // 18d. Correct the refund after the fact from the Details card's own edit
     // popover — the other real gap this fixes (a refund figure decided later,
     // e.g. after a move-out inspection, previously had nowhere to go).
     const depositCard = page.locator('.card', { has: page.locator('h2', { hasText: "Details" }) });
     await depositCard.locator('label[title="Edit deposit refund"]').click();
-    await depositCard.locator('form[action$="/edit-deposit-refund"] input[name="refundAmount"]').fill("4500");
+    await depositCard.locator('form[action$="/edit-deposit-refund"] input[name="refundAmount"]').fill("2400");
     await depositCard.locator('form[action$="/edit-deposit-refund"] button[title="Save"]').click();
     await page.waitForLoadState("networkidle");
-    check("Editing the deposit refund after vacating updates the figure shown", (await page.locator('.card', { has: page.locator('h2', { hasText: "Details" }) }).innerText()).includes("4,500"));
+    check("Editing the deposit refund after vacating updates the figure shown", (await page.locator('.card', { has: page.locator('h2', { hasText: "Details" }) }).innerText()).includes("2,400"));
 
     check("A vacated tenant's profile offers Archive", await page.getByRole("button", { name: "Archive", exact: true }).count() === 1);
 
@@ -985,7 +1043,8 @@ async function login(page) {
   const rentSheet = mpage.getByRole("dialog", { name: "Filters" });
   const rentMonthLink = mpage.getByRole("link", { name: "Next month" });
   const oldNextMonth = await rentMonthLink.getAttribute("href");
-  await mpage.getByRole("searchbox", { name: "Room number" }).fill("g02");
+  const mobileRentSearch = mpage.getByRole("searchbox", { name: "Tenant name or room number" });
+  await mobileRentSearch.fill("g02");
   await mpage.getByRole("button", { name: "Filters", exact: true }).click();
   await rentSheet.getByLabel("Floor", { exact: true }).selectOption(groundFloorId);
   await rentSheet.getByLabel("Charge type").selectOption("daily");
@@ -1006,6 +1065,15 @@ async function login(page) {
   check("Mobile: reset keeps the visible rent month", await rentMonthLink.getAttribute("href") === oldNextMonth);
 
   const mobileRentCards = mpage.locator(".rent-cards .rcard");
+  const mobileTenantName = (await mobileRentCards.first().locator(".rcard-name").innerText()).trim();
+  await mobileRentSearch.fill(mobileTenantName.toLowerCase());
+  await mpage.getByRole("button", { name: "Search", exact: true }).click();
+  await mpage.waitForLoadState("networkidle");
+  const mobileMatches = await mobileRentCards.locator(".rcard-name").allInnerTexts();
+  check("Mobile: rent search matches a tenant name", mobileMatches.length > 0 &&
+    mobileMatches.every((name) => name.trim() === mobileTenantName));
+  await mpage.getByRole("link", { name: "Clear search" }).click();
+  await mpage.waitForLoadState("networkidle");
   check("Mobile: the rent card shows the tenant name, room and amounts",
     await mobileRentCards.first().locator(".rcard-name").isVisible() &&
     await mobileRentCards.first().locator(".rcard-sub").isVisible() &&

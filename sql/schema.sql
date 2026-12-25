@@ -103,7 +103,12 @@ ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS service_date DATE;
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS billed_room_id INTEGER REFERENCES rooms(id);
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS billed_room_no TEXT;
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS billed_due_on DATE;
-CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_monthly_key ON rent_charges(tenant_id, period_year, period_month) WHERE service_date IS NULL;
+ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS charge_type TEXT NOT NULL DEFAULT 'rent'
+  CHECK (charge_type IN ('rent', 'deposit'));
+CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_monthly_rent_key
+  ON rent_charges(tenant_id, period_year, period_month) WHERE service_date IS NULL AND charge_type = 'rent';
+CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_deposit_key ON rent_charges(tenant_id) WHERE charge_type = 'deposit';
+DROP INDEX IF EXISTS rent_charges_monthly_key;
 CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_daily_key ON rent_charges(tenant_id, service_date) WHERE service_date IS NOT NULL;
 ALTER TABLE rent_charges DROP CONSTRAINT IF EXISTS rent_charges_tenant_id_period_year_period_month_key;
 
@@ -114,6 +119,7 @@ ALTER TABLE rent_charges DROP CONSTRAINT IF EXISTS rent_charges_tenant_id_period
 -- whenever notice_date is set on an otherwise-active tenant.
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS notice_date DATE;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS expected_vacate_date DATE;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS deposit_refund_account_id INTEGER REFERENCES accounts(id);
 
 CREATE TABLE IF NOT EXISTS tenant_rent_terms (
   tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -188,6 +194,8 @@ CREATE TABLE IF NOT EXISTS expenses (
 );
 
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS request_id UUID;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS spending_type TEXT NOT NULL DEFAULT 'pg'
+  CHECK (spending_type IN ('pg', 'personal'));
 CREATE UNIQUE INDEX IF NOT EXISTS expenses_request_id_key ON expenses(request_id);
 
 CREATE TABLE IF NOT EXISTS complaints (
