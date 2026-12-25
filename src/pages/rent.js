@@ -1,38 +1,32 @@
-import { money, pill, escapeHtml, icon, ICON, voidPaymentCell, editPaymentCell, whatsappLink, paymentRequestField, compactFilterBar } from "../render.js";
+import { money, pill, escapeHtml, icon, ICON, voidPaymentCell, editPaymentCell, whatsappLink, requestIdField, compactFilterBar } from "../render.js";
 import * as repo from "../repo.js";
 import { hasValue } from "../db.js";
 import { ledgerDate } from "../period.js";
 
-export async function rentPage({ year, month, floorId, billing, search = "" }) {
-  const [currentYear, currentMonth] = ledgerDate().split("-").map(Number);
+export async function rentPage({ year, month, floorId, billing, search = "", due }) {
+  const today = ledgerDate();
+  const [currentYear, currentMonth] = today.split("-").map(Number);
   year = Number(year);
   month = Number(month);
   if (!Number.isInteger(year) || year < 1900 || year > 9998) year = currentYear;
   if (!Number.isInteger(month) || month < 1 || month > 12) month = currentMonth;
   floorId = /^\d+$/.test(String(floorId)) ? String(floorId) : "";
   billing = billing === "monthly" || billing === "daily" ? billing : "";
+  due = due === "overdue" || due === "today" ? due : "";
   search = search.trim();
 
-  // The idempotent generator: safe to call every time this page loads.
-  // A tenant who already has a row for this month (active OR waived) is skipped —
-  // and, for the current real-world month, a tenant is skipped entirely until
-  // today's date reaches THEIR OWN rent_due_day. See repo.ensureChargesForMonth.
-  const createdCount = await repo.ensureChargesForMonth(year, month);
+  const viewingCurrent = year === currentYear && month === currentMonth;
+  const createdCount = await repo.ensureChargesForMonth(due ? currentYear : year, due ? currentMonth : month,
+    { catchUp: Boolean(due) || viewingCurrent, today });
 
   const floors = await repo.listFloors();
   const accounts = await repo.listAccountsWithBalance();
-  const charges = await repo.listChargesForMonth({ year, month, floorId, billing, search });
-  const notDueYet = billing === "daily" ? [] : await repo.listTenantsMissingCharge({ year, month, floorId, search });
-  const breakdownRows = await repo.paymentBreakdownForMonth({ year, month, floorId, search });
+  const charges = await repo.listRentCharges({ year, month, floorId, billing, search, due, today });
+  const notDueYet = due || billing === "daily" ? [] : await repo.listTenantsMissingCharge({ year, month, floorId, search });
+  const breakdownRows = await repo.paymentBreakdownForCharges(charges.map((charge) => charge.id));
 
   const breakdownByCharge = {};
   for (const b of breakdownRows) { (breakdownByCharge[b.rent_charge_id] ||= []).push(b); }
-
-  // Fetch days overdue for each charge to display in the status indicator
-  const daysOverdueMap = {};
-  for (const c of charges) {
-    daysOverdueMap[c.id] = await repo.getDaysOverdue(c.id);
-  }
 
   // Sort charges: pending/unpaid at top, paid at bottom
   charges.sort((a, b) => {
@@ -61,9 +55,12 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
   if (floorId) filters.set("floorId", floorId);
   if (billing) filters.set("billing", billing);
   if (search) filters.set("q", search);
+  const monthViewHref = `/rent?${escapeHtml(filters.toString())}`;
+  if (due) filters.set("due", due);
   const queryString = escapeHtml(filters.toString());
   const collectionHref = (period) => {
     const params = new URLSearchParams(filters);
+    params.delete("due");
     params.set("year", period.y);
     params.set("month", period.m);
     return `/rent?${escapeHtml(params.toString())}`;
@@ -107,7 +104,7 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
     else if (paid > 0) { statusKind = "warn"; statusPill = pill("Partial", statusKind); }
     else {
       // outstanding > 0 and paid === 0 - show status based on due date
-      const daysOverdue = daysOverdueMap[c.id] || 0;
+      const daysOverdue = Math.round((Date.parse(today) - Date.parse(c.due_date)) / 86400000);
       if (daysOverdue > 0) {
         // Past due date
         const label = `Overdue ${daysOverdue}d`;
@@ -133,6 +130,7 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
     const undoLink = paid > 0
       ? `<a class="btn small" href="${chargeHref}&amp;undo=1#undo-payment">Undo payment</a>`
       : "";
+    const roomDetail = due ? `Due ${c.due_date}` : c.service_date ? `Daily · ${c.service_date}` : "";
 
     // Expected cell: plain text for a waived charge (nothing to edit), otherwise
     // an inline pencil -> input -> checkmark/cancel edit-in-place.
@@ -194,14 +192,15 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
       const payCb = `${idPrefix}pay-${c.id}`, waiveCb = `${idPrefix}wv-${c.id}`;
       return `<td data-label="">
         <div class="row-actions">
+          ${outstanding > 0 ? `
           <div class="inline-edit">
             <input type="checkbox" id="${payCb}" class="ie-toggle">
             <label for="${payCb}" class="icon-btn" title="Record a payment">${icon(ICON.pay, 14)}</label>
             <form method="post" action="/rent/${c.id}/pay" class="ie-form popover">
               <input type="hidden" name="year" value="${year}"><input type="hidden" name="month" value="${month}">
               <input type="hidden" name="redirectTo" value="${rowRedirect}">
-              ${paymentRequestField()}
-              <label class="field"><span>Amount</span><input type="number" name="amount" min="1" step="1" value="${outstanding || exp}" required></label>
+              ${requestIdField()}
+              <label class="field"><span>Amount</span><input type="number" name="amount" min="1" step="1" max="${outstanding}" value="${outstanding}" required></label>
               <label class="field"><span>Account</span><select name="accountId">${accountOptions}</select></label>
               <label class="field"><span>Mode</span><select name="mode">${modeOptions}</select></label>
               <div class="popover-actions">
@@ -209,7 +208,7 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
                 <label for="${payCb}" class="icon-btn bad" title="Cancel">${icon(ICON.x, 13)}</label>
               </div>
             </form>
-          </div>
+          </div>` : ""}
           <div class="inline-edit">
             <input type="checkbox" id="${waiveCb}" class="ie-toggle">
             <label for="${waiveCb}" class="icon-btn" title="Waive this due">${icon(ICON.waive, 14)}</label>
@@ -237,11 +236,11 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
           <div>${whatsappLink(c.phone)}</div>
           <div>
             <a href="/tenants/${c.tenant_id}" class="card-id" style="text-decoration:none;color:inherit;">${escapeHtml(c.full_name)}</a>
-            <div class="card-id-sub">Room ${escapeHtml(c.room_no)}${c.service_date ? ` · Daily ${c.service_date}` : ""}</div>
+            <div class="card-id-sub">Room ${escapeHtml(c.room_no)}${roomDetail ? ` · ${roomDetail}` : ""}</div>
           </div>
         </div>
       </td>
-      <td class="mono hide-mobile" data-label="Room">${escapeHtml(c.room_no)}${c.service_date ? `<div class="lbl">Daily · ${c.service_date}</div>` : ""}</td>
+      <td class="mono hide-mobile" data-label="Room">${escapeHtml(c.room_no)}${roomDetail ? `<div class="lbl">${roomDetail}</div>` : ""}</td>
       ${expectedCell}
       ${paidCell}
       <td class="num" data-label="Outstanding" style="color:${outstanding > 0 ? "var(--bad)" : "var(--ink-faint)"};">${money(outstanding)}</td>
@@ -265,7 +264,7 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
           ${statusPill}
         </div>
         <div class="rcard-sub">
-          <span>Room ${escapeHtml(c.room_no)}${c.service_date ? ` · Daily ${c.service_date}` : ""}</span>
+          <span>Room ${escapeHtml(c.room_no)}${roomDetail ? ` · ${roomDetail}` : ""}</span>
           ${whatsappLink(c.phone)}
         </div>
         <div class="rcard-figs">
@@ -288,8 +287,8 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
     </nav>`;
   const filterBar = compactFilterBar({
     path: "/rent",
-    leading: monthNavigation,
-    context: { year, month },
+    leading: due ? "" : monthNavigation,
+    context: { year, month, due },
     search,
     searchLabel: "Room number",
     searchPlaceholder: "Room number",
@@ -298,7 +297,15 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
       { name: "billing", label: "Charge type", value: billing, options: [["", "All charges"], ["monthly", "Monthly"], ["daily", "Daily"]] },
     ],
   });
+  const worklist = due ? `
+    <div class="worklist-context">
+      <span><strong>${due === "overdue" ? "Overdue rent" : "Due today"}</strong> · ${due === "overdue" ? "All billed months" : today}</span>
+      <a href="${monthViewHref}">Clear due filter</a>
+      ${due === "overdue" ? `<a href="${collectionHref(prev)}">Review prior month</a>` : ""}
+    </div>` : "";
+  const emptyMessage = due ? "No unpaid rent matches this view." : "No charges match this month and filters.";
 
+  const historicMonth = year < currentYear || (year === currentYear && month < currentMonth);
   const notDueRows = notDueYet.map((t) => `
     <tr>
       <td data-label="Tenant" class="card-id-cell">
@@ -306,20 +313,15 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
         <div class="card-id-sub">Room ${escapeHtml(t.room_no)}</div>
       </td>
       <td class="mono hide-mobile" data-label="Room">${escapeHtml(t.room_no)}</td>
-      <td class="num" data-label="Monthly rent">${money(t.monthly_rent)}</td>
+      <td class="num" data-label="${historicMonth ? "Current rent" : "Monthly rent"}">${money(t.monthly_rent)}</td>
       <td data-label="Due date">
-        ${(() => {
-          const dueDay = Math.min(Math.max(Number(t.rent_due_day) || 5, 1), 28);
-          const dueDate = `${year}-${String(month).padStart(2, "0")}-${String(dueDay).padStart(2, "0")}`;
-          if (dueDate < ledgerDate()) return `Due ${dueDate} · charge not generated`;
-          if (dueDate === ledgerDate()) return "Due today";
-          return `Due ${dueDate}`;
-        })()}
+        ${t.due_on === today ? "Due today" : `Due ${t.due_on}`}
       </td>
       <td data-label="">
         <form method="post" action="/rent/tenant/${t.tenant_id}/add-due" style="display:inline;">
           <input type="hidden" name="year" value="${year}"><input type="hidden" name="month" value="${month}">
           <input type="hidden" name="redirectTo" value="${rowRedirect}">
+          ${historicMonth ? '<label class="field"><span>Confirmed rent amount</span><input type="number" name="amount" min="1" step="1" required></label>' : ""}
           <button class="btn small" type="submit">Add due now</button>
         </form>
       </td>
@@ -332,17 +334,18 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
         ${createdCount ? `<div class="lbl" style="margin-top:3px;">Added ${createdCount} new due${createdCount === 1 ? "" : "s"}</div>` : ""}
       </div>
     </div>
+    ${worklist}
     ${filterBar}
     <div class="card" style="padding:6px 20px;">
       <div class="rent-table-wrap">
         <table class="responsive">
           <thead><tr><th>Tenant</th><th>Room</th><th class="num">Expected</th><th class="num">Paid</th><th class="num">Outstanding</th><th>Status</th><th>Actions</th></tr></thead>
-          <tbody>${rows || `<tr><td colspan="7" style="color:var(--ink-faint);padding:14px 0;">No charges match this month and filters.</td></tr>`}</tbody>
+          <tbody>${rows || `<tr><td colspan="7" style="color:var(--ink-faint);padding:14px 0;">${emptyMessage}</td></tr>`}</tbody>
           ${charges.length ? `<tfoot><tr style="font-weight:700;"><td colspan="2" data-label="">Total</td><td class="num" data-label="Expected">${money(expTotal)}</td><td class="num" data-label="Paid">${money(paidTotal)}</td><td class="num" data-label="Outstanding" style="color:${outstandingTotal ? "var(--bad)" : "var(--ink-faint)"};">${money(outstandingTotal)}</td><td colspan="2" data-label=""></td></tr></tfoot>` : ""}
         </table>
       </div>
       <div class="rent-cards">
-        ${cards || `<div style="color:var(--ink-faint);padding:14px 4px;">No charges match this month and filters.</div>`}
+        ${cards || `<div style="color:var(--ink-faint);padding:14px 4px;">${emptyMessage}</div>`}
         ${charges.length ? `<div class="rcard-total">
           <span>Total</span>
           <span>Exp <b>${money(expTotal)}</b></span>
@@ -353,10 +356,10 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
     </div>
     ${notDueYet.length ? `
     <div style="margin-top:18px;">
-      <h2 style="font-size:14px;margin-bottom:8px;">Monthly tenants without a charge</h2>
+      <h2 style="font-size:14px;margin-bottom:8px;">${historicMonth ? "Missing charges to review" : "Monthly tenants without a charge"}</h2>
       <div class="card" style="padding:6px 20px;">
         <table class="responsive">
-          <thead><tr><th>Tenant</th><th>Room</th><th class="num">Monthly rent</th><th>Due date</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Tenant</th><th>Room</th><th class="num">${historicMonth ? "Current rent" : "Monthly rent"}</th><th>Due date</th><th>Actions</th></tr></thead>
           <tbody>${notDueRows}</tbody>
         </table>
       </div>
@@ -367,7 +370,7 @@ export async function rentPage({ year, month, floorId, billing, search = "" }) {
 // The focused "Manage this due" page — everything about one tenant's one month
 // of rent in one place, with room for each action to be a full, clearly labeled
 // form instead of three inline mini-forms fighting for space in a table cell.
-export async function chargeDetailPage(id, { floorId, billing, search, undo } = {}) {
+export async function chargeDetailPage(id, { floorId, billing, search, due, undo } = {}) {
   const c = await repo.getChargeDetail(id);
   if (!c) return null;
 
@@ -392,6 +395,7 @@ export async function chargeDetailPage(id, { floorId, billing, search, undo } = 
   if (floorId && /^\d+$/.test(floorId)) filters.set("floorId", floorId);
   if (billing === "daily" || billing === "monthly") filters.set("billing", billing);
   if (search?.trim()) filters.set("q", search.trim());
+  if (due === "overdue" || due === "today") filters.set("due", due);
   const detailFilters = filters.toString();
   const redirectTo = `/rent/charge/${c.id}${detailFilters ? `?${escapeHtml(detailFilters)}` : ""}`;
   filters.set("year", c.period_year);
@@ -455,14 +459,15 @@ export async function chargeDetailPage(id, { floorId, billing, search, undo } = 
       </form>
     </div>`
     : `
+    ${outstanding > 0 ? `
     <div class="card" style="padding:18px 20px;">
       <h2>Record a payment</h2>
       <form method="post" action="/rent/${c.id}/pay" style="display:flex;flex-direction:column;gap:14px;">
         <input type="hidden" name="year" value="${c.period_year}"><input type="hidden" name="month" value="${c.period_month}">
         <input type="hidden" name="redirectTo" value="${redirectTo}">
         <div class="grid2">
-          ${paymentRequestField()}
-          <label class="field"><span>Amount</span><input type="number" name="amount" min="1" step="1" value="${outstanding || exp}" required></label>
+          ${requestIdField()}
+          <label class="field"><span>Amount</span><input type="number" name="amount" min="1" step="1" max="${outstanding}" value="${outstanding}" required></label>
           <label class="field"><span>Via account</span><select name="accountId">${accountOptions}</select></label>
         </div>
         <label class="field"><span>Mode</span>
@@ -470,7 +475,7 @@ export async function chargeDetailPage(id, { floorId, billing, search, undo } = 
         </label>
         <div><button class="btn primary" type="submit">${icon(ICON.check, 14)} Save payment</button></div>
       </form>
-    </div>
+    </div>` : ""}
 
     <div class="card" style="padding:18px 20px;">
       <h2>Edit the amount due</h2>

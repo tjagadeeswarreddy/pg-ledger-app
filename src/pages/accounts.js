@@ -1,11 +1,15 @@
 import { money, pill, escapeHtml, icon, ICON, monthFilter } from "../render.js";
 import * as repo from "../repo.js";
 import { reportMonth } from "../period.js";
+import { cashFlowChart } from "./cash-flow.js";
 
-export async function accountsPage({ month } = {}) {
+export async function accountsPage({ month, accountId } = {}) {
   const period = reportMonth(month);
-  const [accounts, { rows: incomeRows, total: incomeTotal, totalExpenses }] = await Promise.all([
-    repo.listAllAccounts(), repo.accountsIncomeSummary(period),
+  const accounts = await repo.listAllAccounts();
+  const selectedAccount = accounts.find((account) => String(account.id) === String(accountId));
+  const activeFilter = selectedAccount ? String(selectedAccount.id) : null;
+  const [{ rows: incomeRows, total: incomeTotal, totalExpenses }, cashFlow] = await Promise.all([
+    repo.accountsIncomeSummary(period, activeFilter), repo.monthlyCashFlow(period, activeFilter),
   ]);
 
   const incomeTableRows = incomeRows.map((r) => {
@@ -77,8 +81,9 @@ export async function accountsPage({ month } = {}) {
         </form>
       </details>
     </div>
-    ${monthFilter("/accounts", period)}
-    <div class="card" style="padding:6px 20px;margin-bottom:20px;">
+    ${monthFilter("/accounts", period, { accountId: activeFilter })}
+    ${cashFlowChart({ rows: cashFlow, period, accounts, accountId: activeFilter })}
+    <div id="account-month-summary" class="card" style="padding:6px 20px;margin-bottom:20px;">
       <h2 style="padding-top:12px;">Income and expenses by account · ${period.label}</h2>
       <table class="responsive">
         <thead><tr><th>Account</th><th class="hide-mobile">Type</th><th class="num">Income</th><th class="num">Expenses</th></tr></thead>

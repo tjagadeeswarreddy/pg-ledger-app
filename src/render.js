@@ -36,6 +36,8 @@ export function pill(label, kind) {
   return `<span class="pill" style="background:${bg};color:${fg};">${escapeHtml(label)}</span>`;
 }
 
+const clearLegacyCredentials = `<script>try { localStorage.removeItem("pgledger_remember"); } catch {}</script>`;
+
 const NAV = [
   { href: "/dashboard", label: "Dashboard" },
   { href: "/floors", label: "Floors & Rooms" },
@@ -43,6 +45,7 @@ const NAV = [
   { href: "/rent", label: "Rent Collection" },
   { href: "/accounts", label: "Accounts" },
   { href: "/expenses", label: "Expenses" },
+  { href: "/complaints", label: "Complaints" },
 ];
 
 const ICONS = {
@@ -52,6 +55,7 @@ const ICONS = {
   "/rent": '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/><path d="M7 15h4"/>',
   "/accounts": '<path d="M4 7a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v2h-3a3 3 0 0 0 0 6h3v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="16.3" cy="12" r="0.9" fill="currentColor" stroke="none"/>',
   "/expenses": '<path d="M6 3h12v18l-2.5-1.6L13 21l-2.5-1.6L8 21l-2-18Z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+  "/complaints": '<path d="M20 14a2 2 0 0 1-2 2H9l-5 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/><path d="M8 8h8M8 12h5"/>',
 };
 
 const MORE_ICON = '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>';
@@ -141,7 +145,7 @@ export function waLink(phone) {
   return `https://wa.me/${digits.length === 10 ? "91" + digits : digits}`;
 }
 
-export function paymentRequestField() {
+export function requestIdField() {
   return `<input type="hidden" name="requestId" value="${randomUUID()}">`;
 }
 
@@ -273,7 +277,7 @@ export function whatsappLink(phone) {
 // side drawer (see pagesDrawer below), the same list of pages the desktop
 // sidebar shows.
 function bottomBar(active) {
-  const moreActive = active === "/floors" || active === "/expenses";
+  const moreActive = active === "/floors" || active === "/expenses" || active === "/complaints";
   return `
   <nav class="bottombar">
     <a class="bbitem${active === "/dashboard" ? " active" : ""}" href="/dashboard">${svgIcon(ICONS["/dashboard"])}<span>Home</span></a>
@@ -312,7 +316,7 @@ function pagesDrawer(active, user) {
       <div style="display:flex;gap:14px;margin-bottom:10px;">
         <a href="/users" style="font-size:12.5px;color:var(--ink-soft);">Users</a>
       </div>
-      <form method="post" action="/logout" onsubmit="try{localStorage.removeItem('pgledger_remember');}catch(e){}"><button type="submit" class="linkbtn">Sign out</button></form>
+      <form method="post" action="/logout"><button type="submit" class="linkbtn">Sign out</button></form>
     </div>
   </div>`;
 }
@@ -331,6 +335,7 @@ export function layout({ title, active, user, body, flash }) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+${clearLegacyCredentials}
 <title>${escapeHtml(title)} · PG Ledger</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>${BASE_CSS}</style>
@@ -350,7 +355,7 @@ export function layout({ title, active, user, body, flash }) {
       <div style="display:flex;gap:10px;margin-top:6px;">
         <a href="/users" style="font-size:11.5px;color:var(--ink-soft);text-decoration:none;">Users</a>
       </div>
-      <form method="post" action="/logout" style="margin-top:6px;" onsubmit="try{localStorage.removeItem('pgledger_remember');}catch(e){}">
+      <form method="post" action="/logout" style="margin-top:6px;">
         <button type="submit" class="linkbtn">Sign out</button>
       </form>
     </div>
@@ -372,6 +377,7 @@ export function loginPage({ error } = {}) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+${clearLegacyCredentials}
 <title>Sign in · PG Ledger</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>${BASE_CSS}
@@ -391,8 +397,8 @@ export function loginPage({ error } = {}) {
       </div>
       ${error ? `<div class="flash bad" style="margin-bottom:14px;">${escapeHtml(error)}</div>` : ""}
       <form method="post" action="/login" id="loginForm" style="display:flex;flex-direction:column;gap:12px;">
-        <label class="field"><span>Email</span><input type="email" name="email" id="loginEmail" required autofocus></label>
-        <label class="field"><span>Password</span><input type="password" name="password" id="loginPassword" required></label>
+        <label class="field"><span>Email</span><input type="email" name="email" autocomplete="username" required autofocus></label>
+        <label class="field"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>
         <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:500;color:var(--ink-soft);">
           <input type="checkbox" name="remember" id="rememberMe" style="width:auto;"> Remember me on this device
         </label>
@@ -400,43 +406,6 @@ export function loginPage({ error } = {}) {
       </form>
     </div>
   </div>
-  <script>
-    (function () {
-      var KEY = 'pgledger_remember';
-      var hadError = ${error ? "true" : "false"};
-      var form = document.getElementById('loginForm');
-      var emailEl = document.getElementById('loginEmail');
-      var passEl = document.getElementById('loginPassword');
-      var rememberEl = document.getElementById('rememberMe');
-      try {
-        if (hadError) {
-          // A login attempt (auto or manual) just failed — clear whatever's
-          // stored so we don't loop retrying the same bad credentials.
-          localStorage.removeItem(KEY);
-        } else {
-          var saved = localStorage.getItem(KEY);
-          if (saved) {
-            var creds = JSON.parse(saved);
-            if (creds && creds.email && creds.password) {
-              emailEl.value = creds.email;
-              passEl.value = creds.password;
-              rememberEl.checked = true;
-              form.submit();
-            }
-          }
-        }
-      } catch (e) {}
-      form.addEventListener('submit', function () {
-        try {
-          if (rememberEl.checked) {
-            localStorage.setItem(KEY, JSON.stringify({ email: emailEl.value, password: passEl.value }));
-          } else {
-            localStorage.removeItem(KEY);
-          }
-        } catch (e) {}
-      });
-    })();
-  </script>
 </body>
 </html>`;
 }
@@ -476,8 +445,94 @@ export const BASE_CSS = `
   .field textarea { resize:vertical; }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
   .grid3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:14px; }
+  .complaint-card { padding:16px; margin-bottom:16px; }
+  .complaint-form { display:grid; gap:14px; }
+  .complaint-form .grid3 { grid-template-columns:repeat(3, minmax(0, 1fr)); }
+  .complaint-form select, .complaint-form textarea { width:100%; min-width:0; }
+  .complaint-empty { margin:0; color:var(--ink-soft); font-size:13px; }
+  .complaint-table td { overflow-wrap:anywhere; vertical-align:top; }
+  .complaint-table time { white-space:nowrap; }
+  .complaint-issue span { white-space:pre-wrap; }
+  .complaint-status { display:grid; justify-items:start; gap:6px; min-width:0; }
+  .complaint-status-form { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+  .cash-flow { padding:18px; margin-bottom:20px; --plot-height:148px; }
+  .cash-flow-header { display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:12px; }
+  .cash-flow-header h2 { margin:0 0 4px; font-size:17px; }
+  .cash-flow-period { margin:0; color:var(--ink-soft); font-size:12px; }
+  .cash-flow-filter { display:flex; align-items:flex-end; gap:8px; min-width:0; max-width:100%; }
+  .cash-flow-filter .field { min-width:0; }
+  .cash-flow-filter select { width:100%; }
+  .cash-flow-filter .btn { min-height:38px; }
+  .cash-flow-totals { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px;
+    margin:14px 0; padding:12px 0; border-block:1px solid var(--line); }
+  .cash-flow-totals > div + div { border-left:1px solid var(--line); padding-left:12px; }
+  .cash-flow-totals dt { color:var(--ink-soft); font-size:12px; }
+  .cash-flow-totals dd { margin:3px 0 0; font-family:'IBM Plex Mono', monospace;
+    font-size:clamp(14px, 3.7vw, 21px); font-weight:600; overflow-wrap:anywhere; }
+  .cash-flow-negative { color:var(--bad); }
+  .cash-flow-legend { display:flex; flex-wrap:wrap; gap:6px 16px; color:var(--ink-soft); font-size:12px; }
+  .cash-flow-legend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px; }
+  .cash-flow-income { background:#21654f; }
+  .cash-flow-expense { background:#a95e3a; }
+  .cash-flow-chart { display:grid; grid-template-columns:46px minmax(0, 1fr); gap:8px; margin-top:16px; }
+  .cash-flow-axis { position:relative; height:var(--plot-height); color:var(--ink-soft); font-size:11px; }
+  .cash-flow-axis span { position:absolute; right:0; transform:translateY(50%); white-space:nowrap; }
+  .cash-flow-months { display:grid; grid-template-columns:repeat(var(--month-count), minmax(0, 1fr)); gap:6px; }
+  .cash-flow-month { display:grid; justify-items:center; gap:3px; min-width:0; padding-bottom:7px;
+    text-decoration:none; color:var(--ink); border-radius:6px; }
+  .cash-flow-month:hover, .cash-flow-month[aria-current] { background:var(--accent-tint); }
+  .cash-flow-month:focus-visible { outline:2px solid var(--accent); }
+  .cash-flow-bars { position:relative; display:flex; justify-content:center;
+    width:100%; height:var(--plot-height); gap:clamp(3px, 1vw, 8px); }
+  .cash-flow-bars::before { content:""; position:absolute; left:0; right:0; bottom:var(--zero); border-top:1px solid var(--line); }
+  .cash-flow-track { position:relative; display:block; width:min(24%, 26px); }
+  .cash-flow-bar { position:absolute; display:block; width:100%; bottom:var(--bar-start);
+    height:var(--bar-size); border-radius:3px; }
+  .cash-flow-month-label { font-weight:600; font-size:13px; }
+  .cash-flow-month-net { font-family:'IBM Plex Mono', monospace; font-size:11px; color:var(--ink-soft); white-space:nowrap; }
+  #account-month-summary { scroll-margin-top:12px; }
+  @media (max-width:700px) {
+    .cash-flow { padding:14px; }
+    .cash-flow-filter { width:100%; }
+    .cash-flow-filter .field { flex:1; }
+    .cash-flow-totals > div + div { padding-left:6px; }
+    .cash-flow-chart { display:block; margin-top:8px; }
+    .cash-flow-axis { display:none; }
+    .cash-flow-months { display:flex; flex-direction:column; gap:2px; }
+    .cash-flow-month { grid-template-columns:32px minmax(0, 1fr) 76px; align-items:center; justify-items:stretch;
+      gap:8px; min-height:42px; padding:5px 6px; }
+    .cash-flow-month-label { grid-column:1; grid-row:1; }
+    .cash-flow-bars { grid-column:2; grid-row:1; flex-direction:column; height:16px; gap:3px; }
+    .cash-flow-bars::before { top:0; bottom:0; left:var(--zero); right:auto; border-top:0; border-left:1px solid var(--line); }
+    .cash-flow-track { width:100%; height:6px; }
+    .cash-flow-bar { height:100%; bottom:0; left:var(--bar-start); width:var(--bar-size); }
+    .cash-flow-month-net { grid-column:3; grid-row:1; text-align:right; }
+  }
+  @media (max-width:700px) {
+    .complaint-form .grid3 { grid-template-columns:minmax(0, 1fr); }
+    table.complaint-table td::before { flex-shrink:0; }
+  }
   .grid4 { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:14px; }
   .dashboard-kpis .mono { font-size:clamp(17px, 5vw, 23px); overflow-wrap:anywhere; }
+  .today-panel { padding:16px 18px; margin-bottom:16px; }
+  .today-heading { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:12px; }
+  .today-heading h2 { margin:0; font-size:17px; }
+  .today-heading time { color:var(--ink-soft); font-size:12px; }
+  .today-links { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:10px; }
+  .today-link { position:relative; display:grid; align-content:start; gap:4px; min-width:0; padding:10px 32px 10px 11px;
+    border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--ink); text-decoration:none; }
+  .today-link:hover { border-color:var(--accent); background:var(--accent-tint); }
+  .today-link:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .today-link-label { font-size:13px; font-weight:650; line-height:1.2; }
+  .today-link-count { font-size:23px; font-weight:600; line-height:1.15; overflow-wrap:anywhere; }
+  .today-link-detail { color:var(--ink-soft); font-size:11.5px; line-height:1.2; }
+  .today-link-arrow { position:absolute; top:8px; right:10px; color:var(--ink-soft); }
+  .today-link-bad .today-link-count { color:var(--bad); }
+  .today-link-warn .today-link-count { color:var(--warn); }
+  .today-link-good .today-link-count { color:var(--good); }
+  .worklist-context { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 14px;
+    margin:0 0 12px; color:var(--ink-soft); font-size:13px; }
+  .worklist-context strong { color:var(--ink); }
   .stack-row { display:flex; gap:18px; align-items:flex-start; }
   .flash { padding:10px 14px; border-radius:8px; margin-bottom:16px; font-size:13px; font-weight:600; }
   .flash.good { background:var(--good-tint); color:var(--good); }
@@ -748,6 +803,10 @@ export const BASE_CSS = `
     .drawer-panel { display:flex; }
     .grid2, .grid3 { grid-template-columns: 1fr; }
     .grid4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .today-panel { padding:12px; }
+    .today-links { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; }
+    .today-link { padding-inline-end:23px; }
+    .today-link-arrow { right:7px; }
     .stack-row { flex-direction:column; }
     .stack-row > * { width:100%; }
 

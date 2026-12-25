@@ -1,39 +1,40 @@
-import { money, pill, escapeHtml, ordinal, voidPaymentCell, editPaymentCell, whatsappLink, paymentRequestField, compactFilterBar, icon, ICON } from "../render.js";
+import { money, pill, escapeHtml, ordinal, voidPaymentCell, editPaymentCell, whatsappLink, requestIdField, compactFilterBar, icon, ICON } from "../render.js";
 import * as repo from "../repo.js";
-import { ledgerDate } from "../period.js";
+import { checkoutWindowDays, ledgerDate } from "../period.js";
 import { query, hasValue } from "../db.js";
 
 // One place for the Active/Notice/Vacated pill logic — a tenant "on notice"
 // is still status='active' in the DB (see schema.sql's comment on
 // notice_date), so the pill has to look at notice_date too, not just status.
 function tenantStatusPill(t) {
+  if (t.status === "archived") return pill("Archived", "neutral");
   if (t.status === "vacated") return pill("Vacated", "neutral");
   if (hasValue(t.notice_date)) return pill("Notice", "warn");
   return pill("Active", "good");
 }
 
-export async function tenantsListPage({ status = "active", floorId, roomId, search = "", billing, sort = "name", dir = "asc" } = {}) {
+export async function tenantsListPage({ status = "active", floorId, roomId, search = "", billing, sort, dir = "asc", checkout } = {}) {
   const floors = await repo.listFloors();
-  const statuses = [["active", "Active"], ["notice", "On notice"], ["vacated", "Vacated"], ["all", "All statuses"]];
-  status = statuses.some(([value]) => value === status) ? status : "active";
+  const statuses = [["active", "Active"], ["notice", "On notice"], ["vacated", "Vacated"], ["archived", "Archived"], ["all", "All statuses"]];
+  checkout = checkout === "upcoming" ? checkout : "";
+  status = !checkout && statuses.some(([value]) => value === status) ? status : "active";
   billing = billing === "daily" || billing === "monthly" ? billing : "";
   floorId = floors.some((floor) => String(floor.id) === String(floorId)) ? String(floorId) : "";
-  sort = ["name", "room", "rent", "payment"].includes(sort) ? sort : "name";
+  const allowedSorts = checkout ? ["checkout", "name", "room", "rent", "payment"] : ["name", "room", "rent", "payment"];
+  sort = allowedSorts.includes(sort) ? sort : allowedSorts[0];
   dir = dir === "desc" ? "desc" : "asc";
   const selectedRoom = /^\d+$/.test(String(roomId)) ? await repo.getRoom(roomId) : null;
   const room = selectedRoom && (!floorId || String(selectedRoom.floor_id) === floorId) ? selectedRoom : null;
   roomId = room?.id;
-  const tenants = await repo.listTenants({ status, floorId, roomId, search, billing });
-  const filters = { status, floorId, roomId, billing, q: search, sort, dir };
+  const tenants = await repo.listTenants({ status, floorId, roomId, search, billing, checkout });
+  const filters = { status, floorId, roomId, billing, q: search, sort, dir, checkout };
   const tenantHref = (overrides) => {
     const params = Object.entries({ ...filters, ...overrides }).filter(([, value]) => value != null && value !== "");
     return escapeHtml("/tenants?" + new URLSearchParams(params));
   };
 
   // Fetch payment status for active tenants (for current month)
-  const today = new Date();
-  const year = today.getFullYear();
-  const month = today.getMonth() + 1;
+  const [year, month] = ledgerDate().split("-").map(Number);
   const paymentStatus = {};
   const daysOverdueMap = {}; // Track days overdue for each tenant
   for (const t of tenants) {
@@ -51,6 +52,7 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
 
   // Sort tenants based on the sort column and direction
   const sortComparators = {
+    checkout: (a, b) => a.expected_vacate_date.localeCompare(b.expected_vacate_date),
     name: (a, b) => a.full_name.localeCompare(b.full_name),
     room: (a, b) => {
       const aRoom = `${a.floor_name}${a.room_no}`;
@@ -62,7 +64,7 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
       const statusOrder = { "Paid": 0, "No due yet": 1, "Overdue": 2, "—": 3 };
       const aStatus = paymentStatus[a.id] || "—";
       const bStatus = paymentStatus[b.id] || "—";
-      return (statusOrder[aStatus] || 3) - (statusOrder[bStatus] || 3);
+      return (statusOrder[aStatus] ?? 3) - (statusOrder[bStatus] ?? 3);
     }
   };
 
@@ -109,10 +111,11 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
       <td class="num" data-label="Rent">${t.billing_type === "daily" ? "Daily" : money(t.monthly_rent)}</td>
       <td data-label="Payment" class="hide-mobile" ${payStatusClass ? `style="color:var(--${payStatusClass})"` : ""}>${payStatus}</td>
       <td data-label="Status">${tenantStatusPill(t)}</td>
+      ${checkout ? `<td data-label="Checkout">${t.expected_vacate_date}</td>` : ""}
       <td data-label="">${t.status === "vacated" ? `
-        <form method="post" action="/tenants/${t.id}/delete" onsubmit="return confirm('Permanently delete ${escapeHtml(t.full_name)}? This removes their profile and full billing history — it cannot be undone.');" style="display:inline;">
+        <form method="post" action="/tenants/${t.id}/archive" onsubmit="return confirm('Archive this tenant? Their billing history will stay available.');" style="display:inline;">
           <input type="hidden" name="redirectTo" value="${tenantHref()}">
-          <button type="submit" class="icon-btn bad" title="Delete tenant">${icon(ICON.x, 13)}</button>
+          <button type="submit" class="icon-btn bad" title="Archive tenant">${icon(ICON.x, 13)}</button>
         </form>` : ""}</td>
     </tr>`;
   }).join("");
@@ -123,17 +126,17 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
   // two. Name + status up top, room/bed + rent underneath; both link to the
   // full profile for anything not shown here (phone, joined date, etc).
   const tenantCards = tenants.map((t) => {
-    const deleteBtn = t.status === "vacated" ? `
-      <form method="post" action="/tenants/${t.id}/delete" onsubmit="return confirm('Permanently delete ${escapeHtml(t.full_name)}? This removes their profile and full billing history — it cannot be undone.');" style="display:inline;">
+    const archiveBtn = t.status === "vacated" ? `
+      <form method="post" action="/tenants/${t.id}/archive" onsubmit="return confirm('Archive this tenant? Their billing history will stay available.');" style="display:inline;">
         <input type="hidden" name="redirectTo" value="${tenantHref()}">
-        <button type="submit" class="icon-btn bad" title="Delete tenant">${icon(ICON.x, 11)}</button>
+        <button type="submit" class="icon-btn bad" title="Archive tenant">${icon(ICON.x, 11)}</button>
       </form>` : "";
     return `
       <div class="tcard">
         <div class="tcard-row1">
           <a href="/tenants/${t.id}" class="tcard-name">${escapeHtml(t.full_name)}</a>
           <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">${(() => {
-          const status = paymentStatus[t.id];
+          const status = paymentStatus[t.id] || "";
           const daysOverdue = daysOverdueMap[t.id];
           let color = "neutral";
           let label = "—";
@@ -157,12 +160,13 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
           }
           
           return label !== "—" ? pill(label, color) : "—";
-        })()}${whatsappLink(t.phone)}${deleteBtn}</span>
+        })()}${whatsappLink(t.phone)}${archiveBtn}</span>
         </div>
         <a href="/tenants/${t.id}" class="tcard-row2">
           <span>${escapeHtml(t.room_no)}-${t.bed_no}${t.phone ? ` · ${escapeHtml(t.phone)}` : ""}</span>
           <span class="mono">${t.billing_type === "daily" ? "Daily" : money(t.monthly_rent)}</span>
         </a>
+        ${checkout ? `<div class="tcard-row2">Checkout ${t.expected_vacate_date}</div>` : ""}
       </div>`;
   }).join("");
 
@@ -176,9 +180,9 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
   const filterBar = compactFilterBar({
     path: "/tenants",
     search,
-    context: { roomId, sort, dir },
+    context: { roomId, sort, dir, checkout },
     fields: [
-      { name: "status", label: "Status", value: status, defaultValue: "active", options: statuses },
+      ...(!checkout ? [{ name: "status", label: "Status", value: status, defaultValue: "active", options: statuses }] : []),
       { name: "floorId", label: "Floor", value: floorId, options: [["", "All floors"], ...floors.map((f) => [f.id, f.name])] },
       { name: "billing", label: "Stay type", value: billing, options: [["", "All stays"], ["monthly", "Monthly"], ["daily", "Daily"]] },
     ],
@@ -188,23 +192,31 @@ export async function tenantsListPage({ status = "active", floorId, roomId, sear
       <span>Showing tenants in <strong>${escapeHtml(room.floor_name)} · Room ${escapeHtml(room.room_no)}</strong></span>
       <a href="${tenantHref({ roomId: null })}">Clear room filter</a>
     </div>` : "";
+  const checkoutFilter = checkout ? `
+    <div class="worklist-context">
+      <span><strong>Upcoming checkouts</strong> · Next ${checkoutWindowDays} days</span>
+      <a href="${tenantHref({ checkout: null, sort: sort === "checkout" ? null : sort })}">Clear checkout filter</a>
+    </div>` : "";
+  const noTenants = search ? `No tenants match “${escapeHtml(search)}” in this view.`
+    : checkout ? "No upcoming checkouts match this view." : "No tenants in this view.";
 
   return `
     <div class="toolbar">
       <h1>Tenants</h1>
       <a class="btn primary" href="/tenants/new">+ Add tenant</a>
     </div>
+    ${checkoutFilter}
     ${filterBar}
     ${roomFilter}
     <div class="card" style="padding:6px 20px;">
       <div class="tenant-table-wrap">
         <table class="responsive">
-          <thead><tr><th>${sortHeader("Name", "name")}</th><th>${sortHeader("Room", "room")}</th><th>Phone</th><th class="num">${sortHeader("Rent", "rent")}</th><th>${sortHeader("Payment", "payment")}</th><th>Status</th><th></th></tr></thead>
-          <tbody>${rows || `<tr><td colspan="7" style="color:var(--ink-faint);padding:14px 0;">${search ? `No tenants match “${escapeHtml(search)}” in this view.` : "No tenants in this view."}</td></tr>`}</tbody>
+          <thead><tr><th>${sortHeader("Name", "name")}</th><th>${sortHeader("Room", "room")}</th><th>Phone</th><th class="num">${sortHeader("Rent", "rent")}</th><th>${sortHeader("Payment", "payment")}</th><th>Status</th>${checkout ? `<th>${sortHeader("Checkout", "checkout")}</th>` : ""}<th></th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="${checkout ? 8 : 7}" style="color:var(--ink-faint);padding:14px 0;">${noTenants}</td></tr>`}</tbody>
         </table>
       </div>
       <div class="tenant-cards">
-        ${tenantCards || `<div style="color:var(--ink-faint);padding:14px 4px;">${search ? `No tenants match “${escapeHtml(search)}” in this view.` : "No tenants in this view."}</div>`}
+        ${tenantCards || `<div style="color:var(--ink-faint);padding:14px 4px;">${noTenants}</div>`}
       </div>
     </div>
  
@@ -344,7 +356,7 @@ export async function tenantEditPage(id) {
       </div>
       <div class="grid2">
         <label class="field"><span>Full name</span><input name="fullName" required value="${escapeHtml(t.full_name)}"></label>
-        <label class="field"><span>Phone</span><input name="phone" type="tel" autocomplete="tel" value="${escapeHtml(t.phone || "")}"></label>
+        <label class="field"><span>Phone</span><input name="phone" type="tel" autocomplete="tel" value="${escapeHtml(t.phone || "")}"><input type="hidden" name="originalPhone" value="${escapeHtml(t.phone || "")}"></label>
       </div>
       <div class="grid2">
         <label class="field"><span>Occupation</span><input name="occupation" value="${escapeHtml(t.occupation || "")}"></label>
@@ -431,6 +443,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
   // due" — the raw rent_charges.status column is only ever 'active' or
   // 'waived', which on its own says nothing about whether the due was
   // actually collected, so every unpaid row used to show a flat "Active" pill.
+  const today = ledgerDate();
   const chargeRows = charges.map((c) => {
     const exp = Number(c.expected_amount);
     const paid = Number(c.paid_amount);
@@ -441,7 +454,9 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
     if (c.status === "waived") statusPill = pill("Waived", "neutral");
     else if (outstanding === 0) statusPill = pill("Paid", "good");
     else if (paid > 0) statusPill = pill("Partial", "warn");
-    else statusPill = pill("Overdue", "bad");
+    else if (c.due_date < today) statusPill = pill("Overdue", "bad");
+    else if (c.due_date === today) statusPill = pill("Due", "warn");
+    else statusPill = pill("Not due", "neutral");
 
     let actionsCell;
     if (c.status === "waived") {
@@ -452,13 +467,14 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
     } else {
       const payCb = `dc-pay-${c.id}`, editCb = `dc-ed-${c.id}`, waiveCb = `dc-wv-${c.id}`;
       actionsCell = `
+        ${outstanding > 0 ? `
         <div class="inline-edit">
           <input type="checkbox" id="${payCb}" class="ie-toggle">
           <label for="${payCb}" class="icon-btn ghost" title="Record a payment">${icon(ICON.pay, 13)}</label>
           <form method="post" action="/rent/${c.id}/pay" class="ie-form popover">
             <input type="hidden" name="redirectTo" value="${redirectTo}">
-            ${paymentRequestField()}
-            <label class="field"><span>Amount</span><input type="number" name="amount" min="1" step="1" value="${outstanding || exp}" required></label>
+            ${requestIdField()}
+            <label class="field"><span>Amount</span><input type="number" name="amount" min="1" step="1" max="${outstanding}" value="${outstanding}" required></label>
             <label class="field"><span>Account</span><select name="accountId">${acctOptions}</select></label>
             <label class="field"><span>Mode</span><select name="mode">${modeOptions}</select></label>
             <div class="popover-actions">
@@ -466,7 +482,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
               <label for="${payCb}" class="icon-btn bad" title="Cancel">${icon(ICON.x, 13)}</label>
             </div>
           </form>
-        </div>
+        </div>` : ""}
         <div class="inline-edit">
           <input type="checkbox" id="${editCb}" class="ie-toggle">
           <label for="${editCb}" class="icon-btn ghost" title="Edit amount">${icon(ICON.pencil, 13)}</label>
@@ -520,6 +536,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
         ` : `
           <label class="field"><span>Month</span><select name="month">${monthOptions}</select></label>
           <label class="field"><span>Year</span><input type="number" name="year" value="${now.getFullYear()}" style="width:90px;"></label>
+          <label class="field"><span>Confirmed amount for a past month</span><input type="number" name="amount" min="1" step="1"></label>
         `}
         <button type="submit" class="btn small primary">${daily ? "Add charge" : "Add due"}</button>
       </form>
@@ -539,7 +556,6 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
       </td>
     </tr>`).join("");
 
-  const today = new Date().toISOString().slice(0, 10);
   const onNotice = t.status === "active" && hasValue(t.notice_date);
 
   // "Vacate" is now a popover instead of an instant submit, since it also
@@ -592,7 +608,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
         ${t.status === "active" && !onNotice ? giveNoticePopover : ""}
         ${onNotice ? `<form method="post" action="/tenants/${t.id}/cancel-notice" onsubmit="return confirm('Cancel this notice? The tenant goes back to a plain Active status.');"><button class="btn" type="submit">Cancel notice</button></form>` : ""}
         ${t.status === "active" ? vacatePopover : ""}
-        ${t.status === "vacated" ? `<form method="post" action="/tenants/${t.id}/delete" onsubmit="return confirm('Permanently delete ${escapeHtml(t.full_name)}? This removes their profile and full billing history — it cannot be undone.');"><button class="btn danger" type="submit">Delete</button></form>` : ""}
+        ${t.status === "vacated" ? `<form method="post" action="/tenants/${t.id}/archive" onsubmit="return confirm('Archive this tenant? Their billing history will stay available.');"><button class="btn danger" type="submit">Archive</button></form>` : ""}
       </div>
     </div>
 

@@ -1,16 +1,17 @@
 import { money, pill, escapeHtml } from "../render.js";
 import * as repo from "../repo.js";
-import { reportMonth } from "../period.js";
+import { checkoutWindow, checkoutWindowDays, ledgerDate, reportMonth } from "../period.js";
 
 export async function dashboardPage() {
-  const period = reportMonth();
+  const today = ledgerDate();
+  const period = reportMonth(today.slice(0, 7));
   const [year, month] = period.month.split("-").map(Number);
 
-  await repo.ensureChargesForMonth(year, month);
+  await repo.ensureChargesForMonth(year, month, { catchUp: true });
 
-  const [emptyRooms, floors, payments, upcoming, onNotice] = await Promise.all([
+  const [emptyRooms, floors, payments, upcoming, onNotice, rentActions] = await Promise.all([
     repo.getEmptyRooms(), repo.floorPerformance(year, month), repo.recentPayments(6),
-    repo.upcomingDues(3), repo.tenantsOnNotice(),
+    repo.upcomingDues(3), repo.tenantsOnNotice(), repo.rentActionCounts(today),
   ]);
   const kpis = await repo.dashboardKpis(year, month, floors);
 
@@ -79,6 +80,19 @@ export async function dashboardPage() {
 
   // Filter to show only vacant beds (empty_beds > 0)
   const vacantBeds = emptyRooms.filter((r) => r.empty_beds > 0);
+  const vacantBedCount = vacantBeds.reduce((sum, room) => sum + Number(room.empty_beds), 0);
+  const checkout = checkoutWindow(today);
+  const checkoutCount = onNotice.filter((tenant) =>
+    tenant.expected_vacate_date >= checkout.start && tenant.expected_vacate_date < checkout.end).length;
+  const todayLabel = new Date(`${today}T00:00:00Z`).toLocaleDateString("en-IN", {
+    weekday: "short", day: "numeric", month: "short", timeZone: "UTC",
+  });
+  const todayLinks = [
+    { label: "Overdue rent", count: rentActions.overdue, href: "/rent?due=overdue", tone: "bad", detail: "Unpaid charges past due" },
+    { label: "Due today", count: rentActions.today, href: "/rent?due=today", tone: "warn", detail: "Unpaid charges due today" },
+    { label: "Upcoming checkouts", count: checkoutCount, href: "/tenants?checkout=upcoming", tone: "neutral", detail: `Next ${checkoutWindowDays} days` },
+    { label: "Vacant beds", count: vacantBedCount, href: "/floors?availability=available", tone: "good", detail: "Across active rooms" },
+  ];
 
   const body = `
     <div class="toolbar">
@@ -88,6 +102,22 @@ export async function dashboardPage() {
       </div>
       <a class="btn primary" href="/rent">Go to Rent Collection</a>
     </div>
+
+    <section class="card today-panel" aria-labelledby="today-heading">
+      <div class="today-heading">
+        <h2 id="today-heading">Today</h2>
+        <time datetime="${today}">${todayLabel}</time>
+      </div>
+      <div class="today-links">
+        ${todayLinks.map(({ label, count, href, tone, detail }) => `
+          <a class="today-link today-link-${tone}" href="${href}">
+            <span class="today-link-label">${label}</span>
+            <span class="today-link-count mono">${count}</span>
+            <span class="today-link-detail">${detail}</span>
+            <span class="today-link-arrow" aria-hidden="true">→</span>
+          </a>`).join("")}
+      </div>
+    </section>
 
     <div class="grid4 dashboard-kpis" style="margin-bottom:20px;">
       <div class="card" style="padding:16px 18px;">
@@ -141,7 +171,7 @@ export async function dashboardPage() {
     </div>
 
     <details class="card" style="padding:12px 14px;margin-top:20px;">
-      <summary style="font-size:14px;font-weight:600;cursor:pointer;">Vacant beds (${vacantBeds.reduce((sum, room) => sum + Number(room.empty_beds), 0)})</summary>
+      <summary style="font-size:14px;font-weight:600;cursor:pointer;">Vacant beds (${vacantBedCount})</summary>
       <div style="margin-top:10px;">
         ${vacantBeds.length ? `
           <table class="responsive" style="font-size:12px;">

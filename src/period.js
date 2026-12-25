@@ -7,6 +7,14 @@ export function ledgerDate(now = new Date()) {
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
+export const checkoutWindowDays = 7;
+
+export function checkoutWindow(today = ledgerDate()) {
+  const end = new Date(`${today}T00:00:00Z`);
+  end.setUTCDate(end.getUTCDate() + checkoutWindowDays);
+  return { start: today, end: end.toISOString().slice(0, 10) };
+}
+
 export function reportMonth(value) {
   const validYear = Number(value?.slice?.(0, 4));
   const month = typeof value === "string" && /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(value) && validYear >= 1900 && validYear <= 9998

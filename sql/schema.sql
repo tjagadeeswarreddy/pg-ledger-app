@@ -100,6 +100,9 @@ ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS adjusted_reason TEXT;
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS adjusted_at TIMESTAMPTZ;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS billing_type TEXT CHECK (billing_type IN ('monthly', 'daily'));
 ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS service_date DATE;
+ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS billed_room_id INTEGER REFERENCES rooms(id);
+ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS billed_room_no TEXT;
+ALTER TABLE rent_charges ADD COLUMN IF NOT EXISTS billed_due_on DATE;
 CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_monthly_key ON rent_charges(tenant_id, period_year, period_month) WHERE service_date IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS rent_charges_daily_key ON rent_charges(tenant_id, service_date) WHERE service_date IS NOT NULL;
 ALTER TABLE rent_charges DROP CONSTRAINT IF EXISTS rent_charges_tenant_id_period_year_period_month_key;
@@ -111,6 +114,49 @@ ALTER TABLE rent_charges DROP CONSTRAINT IF EXISTS rent_charges_tenant_id_period
 -- whenever notice_date is set on an otherwise-active tenant.
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS notice_date DATE;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS expected_vacate_date DATE;
+
+CREATE TABLE IF NOT EXISTS tenant_rent_terms (
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  effective_on DATE NOT NULL,
+  joining_date DATE NOT NULL,
+  room_id INTEGER NOT NULL REFERENCES rooms(id),
+  billing_type TEXT NOT NULL,
+  monthly_rent INTEGER NOT NULL,
+  rent_due_day INTEGER NOT NULL,
+  PRIMARY KEY (tenant_id, effective_on)
+);
+
+-- Record current terms from the migration date. Earlier terms are unknown.
+INSERT INTO tenant_rent_terms (tenant_id, effective_on, joining_date, room_id, billing_type, monthly_rent, rent_due_day)
+SELECT t.id, (now() AT TIME ZONE 'Asia/Kolkata')::date, t.joining_date, r.id,
+  COALESCE(t.billing_type, 'monthly'), t.monthly_rent, t.rent_due_day
+FROM tenants t JOIN rooms r ON r.id = t.room_id
+WHERE NOT EXISTS (SELECT 1 FROM tenant_rent_terms h WHERE h.tenant_id = t.id)
+ON CONFLICT DO NOTHING;
+
+CREATE OR REPLACE FUNCTION capture_tenant_rent_terms() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF ROW(OLD.room_id, OLD.joining_date, OLD.billing_type, OLD.monthly_rent, OLD.rent_due_day)
+      IS NOT DISTINCT FROM ROW(NEW.room_id, NEW.joining_date, NEW.billing_type, NEW.monthly_rent, NEW.rent_due_day) THEN
+      RETURN NEW;
+    END IF;
+  END IF;
+
+  INSERT INTO tenant_rent_terms (tenant_id, effective_on, joining_date, room_id, billing_type, monthly_rent, rent_due_day)
+  SELECT NEW.id, (now() AT TIME ZONE 'Asia/Kolkata')::date, NEW.joining_date, r.id,
+    COALESCE(NEW.billing_type, 'monthly'), NEW.monthly_rent, NEW.rent_due_day
+  FROM rooms r WHERE r.id = NEW.room_id
+  ON CONFLICT (tenant_id, effective_on) DO UPDATE SET
+    joining_date = EXCLUDED.joining_date, room_id = EXCLUDED.room_id,
+    billing_type = EXCLUDED.billing_type, monthly_rent = EXCLUDED.monthly_rent, rent_due_day = EXCLUDED.rent_due_day;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS tenant_rent_terms_changed ON tenants;
+CREATE TRIGGER tenant_rent_terms_changed
+AFTER INSERT OR UPDATE OF room_id, joining_date, billing_type, monthly_rent, rent_due_day ON tenants
+FOR EACH ROW EXECUTE FUNCTION capture_tenant_rent_terms();
 
 CREATE TABLE IF NOT EXISTS payments (
   id SERIAL PRIMARY KEY,
@@ -141,7 +187,23 @@ CREATE TABLE IF NOT EXISTS expenses (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS request_id UUID;
+CREATE UNIQUE INDEX IF NOT EXISTS expenses_request_id_key ON expenses(request_id);
+
+CREATE TABLE IF NOT EXISTS complaints (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER REFERENCES tenants(id) ON DELETE SET NULL,
+  floor_name TEXT NOT NULL,
+  room_no TEXT NOT NULL,
+  issue TEXT NOT NULL CHECK (length(btrim(issue)) BETWEEN 1 AND 2000),
+  status TEXT NOT NULL DEFAULT 'not_started' CHECK (status IN ('not_started', 'in_progress', 'done')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS idx_tenants_room ON tenants(room_id);
 CREATE INDEX IF NOT EXISTS idx_rent_charges_period ON rent_charges(period_year, period_month);
+CREATE INDEX IF NOT EXISTS idx_rent_charges_billed_room ON rent_charges(billed_room_id);
+CREATE INDEX IF NOT EXISTS idx_tenant_rent_terms_room ON tenant_rent_terms(room_id);
 CREATE INDEX IF NOT EXISTS idx_payments_tenant ON payments(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_txn_account ON account_transactions(account_id);
+CREATE INDEX IF NOT EXISTS idx_complaints_tenant ON complaints(tenant_id);

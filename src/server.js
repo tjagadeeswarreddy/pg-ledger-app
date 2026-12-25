@@ -1,7 +1,7 @@
 import http from "node:http";
 import { URL } from "node:url";
 import { layout, loginPage } from "./render.js";
-import { login, logout, currentUser, parseCookies, hashPassword } from "./auth.js";
+import { login, logout, currentUser, parseCookies, hashPassword, rememberedSessionSeconds } from "./auth.js";
 import * as repo from "./repo.js";
 import { ledgerDate, reportMonth } from "./period.js";
 import { dashboardPage } from "./pages/dashboard.js";
@@ -10,6 +10,7 @@ import { tenantsListPage, tenantNewPage, tenantProfilePage, tenantEditPage } fro
 import { rentPage, chargeDetailPage } from "./pages/rent.js";
 import { accountsPage, accountDetailPage } from "./pages/accounts.js";
 import { expensesPage } from "./pages/expenses.js";
+import { complaintsPage } from "./pages/complaints.js";
 import { usersPage } from "./pages/users.js";
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -30,12 +31,12 @@ async function parseForm(req) {
 }
 
 function sendHtml(res, status, html) {
-  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
+  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
   res.end(html);
 }
 
 function redirect(res, location, cookie) {
-  const headers = { Location: location };
+  const headers = { Location: location, "Cache-Control": "no-store" };
   if (cookie) headers["Set-Cookie"] = cookie;
   res.writeHead(302, headers);
   res.end();
@@ -45,12 +46,24 @@ const formNotices = {
   "payment-saved": { kind: "good", text: "Payment recorded. The outstanding amount has been updated." },
   "payment-reversed": { kind: "good", text: "Payment reversed. The outstanding amount has been recalculated." },
   "payment-reversal-unavailable": { kind: "bad", text: "No payment was reversed. The selected receipt may have changed." },
-  "payment-failed": { kind: "bad", text: "Payment was not saved. Check the charge, amount and receiving account, then try again." },
+  "payment-failed": { kind: "bad", text: "Payment was not saved. Check the outstanding balance, amount and receiving account, then try again." },
   "payment-edit-failed": { kind: "bad", text: "Payment was not updated. Check the amount and receiving account, then try again." },
   "charge-saved": { kind: "good", text: "Charge added." },
   "charge-failed": { kind: "bad", text: "Charge was not added. Check the date, amount and any existing charge for this period." },
   "phone-saved": { kind: "good", text: "Tenant phone number updated." },
+  "complaint-saved": { kind: "good", text: "Complaint saved." },
+  "complaint-status-updated": { kind: "good", text: "Complaint status updated." },
+  "complaint-unavailable": { kind: "bad", text: "This complaint could not be found." },
 };
+
+function isDatabaseId(value) {
+  return /^[1-9]\d*$/.test(value) && Number(value) <= 2147483647;
+}
+
+async function sendComplaints(res, user, { status = 200, draft, flash } = {}) {
+  const body = await complaintsPage(draft);
+  return sendHtml(res, status, layout({ title: "Complaints", active: "/complaints", user, body, flash }));
+}
 
 function localRedirect(fallback, value, notice) {
   const path = typeof value === "string" && /^\/(rent|tenants|expenses)(?:[/?]|$)/.test(value) ? value : fallback;
@@ -66,6 +79,7 @@ function tenantListFilters(params, defaultStatus = "active") {
     roomId: params.get("roomId"),
     search: params.get("q") || "",
     billing: params.get("billing"),
+    checkout: params.get("checkout"),
     sort: params.get("sort"),
     dir: params.get("dir"),
   };
@@ -84,9 +98,9 @@ function tenantListFilters(params, defaultStatus = "active") {
 function isHttps(req) {
   return (req.socket && req.socket.encrypted === true) || String(req.headers["x-forwarded-proto"] || "").toLowerCase() === "https";
 }
-function setSessionCookie(token, req) {
-  const maxAge = 60 * 60 * 24 * 30;
-  return `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${isHttps(req) ? "; Secure" : ""}`;
+function setSessionCookie(token, req, remember) {
+  const maxAge = remember ? `; Max-Age=${rememberedSessionSeconds}` : "";
+  return `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax${maxAge}${isHttps(req) ? "; Secure" : ""}`;
 }
 function clearSessionCookie(req) {
   return `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps(req) ? "; Secure" : ""}`;
@@ -109,9 +123,10 @@ const server = http.createServer(async (req, res) => {
     if (path === "/login" && req.method === "POST") {
       const form = await parseForm(req);
       try {
-        const result = await login(form.email || "", form.password || "");
+        const remember = form.remember === "on";
+        const result = await login(form.email || "", form.password || "", remember);
         if (!result) return sendHtml(res, 401, loginPage({ error: "Incorrect email or password." }));
-        return redirect(res, "/dashboard", setSessionCookie(result.token, req));
+        return redirect(res, "/dashboard", setSessionCookie(result.token, req, remember));
       } catch (e) {
         // login() throws only for the rate-limit lockout — everything else
         // (wrong password, unknown email) is a plain `null` handled above.
@@ -257,7 +272,7 @@ const server = http.createServer(async (req, res) => {
     const vacateMatch = path.match(/^\/tenants\/(\d+)\/vacate$/);
     if (vacateMatch && req.method === "POST") {
       const form = await parseForm(req);
-      const today = new Date().toISOString().slice(0, 10);
+      const today = ledgerDate();
       await repo.vacateTenant(vacateMatch[1], {
         vacateDate: form.vacateDate || today,
         // Deposit refund is captured right here at vacate time (most PGs settle
@@ -317,8 +332,8 @@ const server = http.createServer(async (req, res) => {
       }
       return redirect(res, `/tenants/${tenantRentMatch[1]}`);
     }
-    const tenantDeleteMatch = path.match(/^\/tenants\/(\d+)\/delete$/);
-    if (tenantDeleteMatch && req.method === "POST") {
+    const tenantArchiveMatch = path.match(/^\/tenants\/(\d+)\/(?:archive|delete)$/);
+    if (tenantArchiveMatch && req.method === "POST") {
       const form = await parseForm(req);
       // Preserve whichever status/floor filter the owner was looking at (from the
       // list page's hidden redirectTo) — deleting from a tenant's own profile has
@@ -331,14 +346,14 @@ const server = http.createServer(async (req, res) => {
         } catch { /* keep the default */ }
       }
       try {
-        const t = await repo.deleteTenant(tenantDeleteMatch[1]);
+        const t = await repo.archiveTenant(tenantArchiveMatch[1]);
         const body = await tenantsListPage(listArgs);
-        return sendHtml(res, 200, layout({ title: "Tenants", active: "/tenants", user, body, flash: { kind: "good", text: `${t.full_name} deleted — their profile and billing history are permanently removed.` } }));
+        return sendHtml(res, 200, layout({ title: "Tenants", active: "/tenants", user, body, flash: { kind: "good", text: `${t.full_name} archived. Billing history is available in Accounts.` } }));
       } catch (e) {
         // Most likely to fail if it wasn't vacated first — re-render wherever the
         // tenant still exists (their own profile) so the error is visible right there,
         // falling back to the Vacated list if the tenant record is somehow already gone.
-        const profileBody = await tenantProfilePage(tenantDeleteMatch[1]);
+        const profileBody = await tenantProfilePage(tenantArchiveMatch[1]);
         if (profileBody) {
           return sendHtml(res, 200, layout({ title: "Tenant", active: "/tenants", user, body: profileBody, flash: { kind: "bad", text: e.message } }));
         }
@@ -356,7 +371,7 @@ const server = http.createServer(async (req, res) => {
       const form = await parseForm(req);
       try {
         await repo.updateTenant(tenantEditMatch[1], {
-          roomId: form.roomId, bedNo: form.bedNo, fullName: form.fullName, phone: form.phone,
+          roomId: form.roomId, bedNo: form.bedNo, fullName: form.fullName, phone: form.phone, originalPhone: form.originalPhone,
           emergencyName: form.emergencyName, emergencyPhone: form.emergencyPhone, emergencyRelation: form.emergencyRelation,
           occupation: form.occupation, idProofType: "Aadhaar", idProofNumber: form.idProofNumber,
           joiningDate: form.joiningDate, monthlyRent: form.monthlyRent, depositAmount: form.depositAmount, billingType: form.billingType,
@@ -391,7 +406,7 @@ const server = http.createServer(async (req, res) => {
       const body = await rentPage({
         year: url.searchParams.get("year"), month: url.searchParams.get("month"),
         floorId: url.searchParams.get("floorId"), billing: url.searchParams.get("billing"),
-        search: url.searchParams.get("q") || "",
+        search: url.searchParams.get("q") || "", due: url.searchParams.get("due"),
       });
       return sendHtml(res, 200, layout({ title: "Rent Collection", active: "/rent", user, body, flash }));
     }
@@ -401,7 +416,7 @@ const server = http.createServer(async (req, res) => {
     if (chargeDetailMatch && req.method === "GET") {
       const body = await chargeDetailPage(chargeDetailMatch[1], {
         floorId: url.searchParams.get("floorId"), billing: url.searchParams.get("billing"),
-        search: url.searchParams.get("q"), undo: url.searchParams.get("undo") === "1",
+        search: url.searchParams.get("q"), due: url.searchParams.get("due"), undo: url.searchParams.get("undo") === "1",
       });
       if (!body) { res.writeHead(404); return res.end("Not found"); }
       return sendHtml(res, 200, layout({ title: "Manage due", active: "/rent", user, body, flash }));
@@ -473,7 +488,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/accounts" && req.method === "GET") {
-      const body = await accountsPage({ month: url.searchParams.get("month") });
+      const body = await accountsPage({ month: url.searchParams.get("month"), accountId: url.searchParams.get("accountId") });
       return sendHtml(res, 200, layout({ title: "Accounts", active: "/accounts", user, body }));
     }
     if (path === "/accounts" && req.method === "POST") {
@@ -530,7 +545,7 @@ const server = http.createServer(async (req, res) => {
     if (path === "/expenses" && req.method === "POST") {
       const form = await parseForm(req);
       try {
-        await repo.createExpense({ accountId: form.accountId, category: form.category, amount: form.amount, expenseDate: form.expenseDate, note: form.note });
+        await repo.createExpense({ accountId: form.accountId, category: form.category, amount: form.amount, expenseDate: form.expenseDate, note: form.note, requestId: form.requestId });
         const period = reportMonth(form.expenseDate?.slice(0, 7));
         const params = new URLSearchParams({ month: period.month });
         if (/^\d+$/.test(form.filterAccountId || "")) params.set("accountId", form.filterAccountId);
@@ -558,6 +573,39 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, localRedirect("/expenses", form.redirectTo));
     }
 
+    if (path === "/complaints" && req.method === "GET") {
+      return await sendComplaints(res, user, { flash });
+    }
+    if (path === "/complaints" && req.method === "POST") {
+      const form = await parseForm(req);
+      const draft = { roomId: form.roomId, tenantId: form.tenantId, issue: (form.issue || "").trim(),
+        status: form.status || "not_started" };
+      let error;
+      if (!isDatabaseId(draft.roomId) || !isDatabaseId(draft.tenantId)) {
+        error = "Choose a room and the tenant who reported the issue.";
+      } else if (!draft.issue || draft.issue.length > 2000) {
+        error = "Enter an issue of up to 2,000 characters.";
+      } else if (!Object.hasOwn(repo.complaintStatuses, draft.status)) {
+        error = "Choose a valid status.";
+      } else if (await repo.createComplaint(draft)) {
+        return redirect(res, "/complaints?notice=complaint-saved");
+      } else {
+        error = "That tenant is no longer listed in the selected room. Choose the room and tenant again.";
+      }
+      return await sendComplaints(res, user, { status: 400, draft: { ...draft, issue: draft.issue.slice(0, 2000) },
+        flash: { kind: "bad", text: error } });
+    }
+    const complaintStatusMatch = path.match(/^\/complaints\/(\d+)\/status$/);
+    if (complaintStatusMatch && req.method === "POST") {
+      const { status } = await parseForm(req);
+      if (!Object.hasOwn(repo.complaintStatuses, status)) {
+        return await sendComplaints(res, user, { status: 400, flash: { kind: "bad", text: "Choose a valid status." } });
+      }
+      const id = complaintStatusMatch[1];
+      const updated = isDatabaseId(id) && await repo.updateComplaintStatus(id, status);
+      return redirect(res, updated ? "/complaints?notice=complaint-status-updated" : "/complaints?notice=complaint-unavailable");
+    }
+
     // Adding/removing owner or staff logins. Deliberately no public sign-up
     // route anywhere in this app — every route here is already behind the
     // "signed-in owner" gate above, so a new login can only ever be created
@@ -569,7 +617,7 @@ const server = http.createServer(async (req, res) => {
     if (path === "/users" && req.method === "POST") {
       const form = await parseForm(req);
       try {
-        if (String(form.password || "").length < 6) throw new Error("Password needs to be at least 6 characters.");
+        if (String(form.password || "").length < 15) throw new Error("Password needs to be at least 15 characters.");
         await repo.createUser({ name: form.name, email: form.email, passwordHash: hashPassword(form.password) });
         return redirect(res, "/users");
       } catch (e) {

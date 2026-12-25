@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import { query, one, lit } from "./db.js";
 
 const SCRYPT_KEYLEN = 64;
-const SESSION_DAYS = 30;
+export const rememberedSessionSeconds = 30 * 24 * 60 * 60;
+const browserSessionSeconds = 12 * 60 * 60;
 
 // ---------- Login rate-limiting ----------
 // A single-owner app still shouldn't allow unlimited password guesses once
@@ -62,7 +63,7 @@ export function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(check, expected);
 }
 
-export async function login(email, password) {
+export async function login(email, password, remember = false) {
   const lock = loginLockStatus(email);
   if (lock.locked) {
     const mins = Math.ceil(lock.retryAfterSeconds / 60);
@@ -76,7 +77,8 @@ export async function login(email, password) {
   clearFailedLogins(email);
   const token = crypto.randomBytes(32).toString("hex");
   await query(
-    `INSERT INTO sessions(token, user_id, expires_at) VALUES (${lit(token)}, ${user.id}, now() + interval '${SESSION_DAYS} days')`
+    "INSERT INTO sessions(token, user_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))",
+    [token, user.id, remember ? rememberedSessionSeconds : browserSessionSeconds]
   );
   return { token, name: user.name };
 }

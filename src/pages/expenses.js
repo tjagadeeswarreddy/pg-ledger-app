@@ -1,4 +1,4 @@
-import { money, escapeHtml, icon, ICON, monthFilter } from "../render.js";
+import { money, escapeHtml, icon, ICON, monthFilter, requestIdField } from "../render.js";
 import * as repo from "../repo.js";
 import { ledgerDate, reportMonth } from "../period.js";
 
@@ -68,6 +68,7 @@ export async function expensesPage({ accountId, month } = {}) {
       <details>
         <summary class="btn primary" style="display:inline-flex;cursor:pointer;">+ Log an expense</summary>
         <form method="post" action="/expenses" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:flex-end;">
+          ${requestIdField()}
           <input type="hidden" name="filterAccountId" value="${selected?.id || ""}">
           <input type="hidden" name="reportMonth" value="${period.month}">
           <label class="field"><span>Date</span><input type="date" name="expenseDate" value="${ledgerDate()}" required></label>
