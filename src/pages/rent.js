@@ -1,7 +1,7 @@
-import { money, pill, escapeHtml, icon, ICON, voidPaymentCell, editPaymentCell, whatsappLink, requestIdField, compactFilterBar } from "../render.js";
+import { money, pill, escapeHtml, icon, ICON, voidPaymentCell, editPaymentCell, whatsappLink, requestIdField, compactFilterBar, rentCarryNote } from "../render.js";
 import * as repo from "../repo.js";
 import { hasValue } from "../db.js";
-import { ledgerDate } from "../period.js";
+import { ledgerDate, reportMonth } from "../period.js";
 
 const chargeTypes = [
   ["", "All charges"],
@@ -99,6 +99,7 @@ export async function rentPage({ year, month, floorId, billing, search = "", due
   for (const c of charges) {
     const exp = Number(c.expected_amount);
     const paid = Number(c.paid_amount);
+    const carriedAmount = Number(c.carried_forward_amount);
     const outstanding = c.status === "waived" ? 0 : Math.max(exp - paid, 0);
     if (c.status !== "waived") { expTotal += exp; paidTotal += paid; outstandingTotal += outstanding; }
 
@@ -108,6 +109,7 @@ export async function rentPage({ year, month, floorId, billing, search = "", due
     // without having to read the pill text itself.
     let statusPill, statusKind;
     if (c.status === "waived") { statusKind = "neutral"; statusPill = pill("Waived", statusKind); }
+    else if (outstanding === 0 && carriedAmount) { statusKind = "neutral"; statusPill = pill("Carried forward", statusKind); }
     else if (outstanding === 0) { statusKind = "good"; statusPill = pill("Paid", statusKind); }
     else if (paid > 0) { statusKind = "warn"; statusPill = pill("Partial", statusKind); }
     else {
@@ -129,24 +131,27 @@ export async function rentPage({ year, month, floorId, billing, search = "", due
       }
     }
 
-    const adjustedNote = hasValue(c.original_amount) && Number(c.original_amount) !== exp
+    const adjustedNote = hasValue(c.original_amount) && Number(c.original_amount) !== exp + carriedAmount
       ? `<div style="font-size:11px;color:var(--ink-faint);margin-top:2px;" title="${escapeHtml(c.adjusted_reason || "")}">was ${money(c.original_amount)}</div>`
       : "";
 
     const chargeHref = `/rent/charge/${c.id}?${queryString}`;
     const historyLink = `<a class="icon-btn ghost" href="${chargeHref}" title="View full payment history">${icon(ICON.history, 14)}</a>`;
+    const carryLink = repo.canCarryRentForward(c, today)
+      ? `<a class="btn small" href="${chargeHref}#carry-forward">Move to this month</a>` : "";
     const undoLink = paid > 0
       ? `<a class="btn small" href="${chargeHref}&amp;undo=1#undo-payment">Undo payment</a>`
       : "";
     const isDeposit = c.charge_type === "deposit";
-    const roomDetail = isDeposit ? `Deposit · due ${c.due_date}` : due ? `Due ${c.due_date}` : c.service_date ? `Daily · ${c.service_date}` : "";
+    const chargeDetail = isDeposit ? `Deposit · due ${c.due_date}` : due ? `Due ${c.due_date}` : c.service_date ? `Daily · ${c.service_date}` : "";
+    const roomDetail = [chargeDetail, rentCarryNote(c)].filter(Boolean).join(" · ");
 
     // Expected cell: plain text for a waived charge (nothing to edit), otherwise
     // an inline pencil -> input -> checkmark/cancel edit-in-place.
     function buildExpectedCell() {
       const amount = `<span class="rent-expected-amount">${money(exp)}</span>`;
-      if (c.status === "waived" || isDeposit) {
-        return `<td class="num rent-expected-plain" data-label="Expected">${amount}${isDeposit ? adjustedNote : ""}</td>`;
+      if (c.status === "waived" || isDeposit || carriedAmount) {
+        return `<td class="num rent-expected-plain" data-label="Expected">${amount}${c.status === "waived" ? "" : adjustedNote}</td>`;
       }
       const cb = `ed-${c.id}`;
       return `<td class="num" data-label="Expected">
@@ -219,7 +224,7 @@ export async function rentPage({ year, month, floorId, billing, search = "", due
               </div>
             </form>
           </div>` : ""}
-          <div class="inline-edit">
+          ${!carriedAmount || outstanding > 0 ? `<div class="inline-edit">
             <input type="checkbox" id="${waiveCb}" class="ie-toggle">
             <label for="${waiveCb}" class="icon-btn" title="Waive this due">${icon(ICON.waive, 14)}</label>
             <form method="post" action="/rent/${c.id}/waive" class="ie-form popover">
@@ -231,8 +236,8 @@ export async function rentPage({ year, month, floorId, billing, search = "", due
                 <label for="${waiveCb}" class="icon-btn bad" title="Cancel">${icon(ICON.x, 13)}</label>
               </div>
             </form>
-          </div>
-          ${undoLink}${historyLink}
+          </div>` : ""}
+          ${carryLink}${undoLink}${historyLink}
         </div>
       </td>`;
     }
@@ -390,12 +395,14 @@ export async function chargeDetailPage(id, { floorId, billing, search, due, undo
 
   const exp = Number(c.expected_amount);
   const paid = Number(c.paid_amount);
+  const carriedAmount = Number(c.carried_forward_amount);
   const outstanding = c.status === "waived" ? 0 : Math.max(exp - paid, 0);
   const isDeposit = c.charge_type === "deposit";
   const monthLabel = new Date(c.period_year, c.period_month - 1, 1).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 
   let statusPill;
   if (c.status === "waived") statusPill = pill("Waived", "neutral");
+  else if (outstanding === 0 && carriedAmount) statusPill = pill("Carried forward", "neutral");
   else if (outstanding === 0) statusPill = pill("Paid", "good");
   else if (paid > 0) statusPill = pill("Partial", "warn");
   else {
@@ -415,9 +422,22 @@ export async function chargeDetailPage(id, { floorId, billing, search, due, undo
   const backHref = `/rent?${escapeHtml(filters.toString())}`;
   const accountOptions = accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("");
 
-  const adjustedNote = hasValue(c.original_amount) && Number(c.original_amount) !== exp
+  const adjustedNote = hasValue(c.original_amount) && Number(c.original_amount) !== exp + carriedAmount
     ? `<div style="font-size:12.5px;color:var(--ink-soft);margin-top:10px;">Originally ${money(c.original_amount)}${c.adjusted_reason ? ` — ${escapeHtml(c.adjusted_reason)}` : ""}</div>`
     : "";
+  const carryNote = rentCarryNote(c);
+  const today = ledgerDate();
+  const currentMonth = reportMonth(today.slice(0, 7));
+  const carrySection = repo.canCarryRentForward(c, today) ? `
+    <section class="card" id="carry-forward" aria-labelledby="carry-forward-heading" style="padding:18px 20px;">
+      <h2 id="carry-forward-heading">Move to this month</h2>
+      <p style="font-size:13px;color:var(--ink-soft);">Move the unpaid ${money(outstanding)} to ${currentMonth.label}. Any payments already recorded stay in ${monthLabel}.</p>
+      <form method="post" action="/rent/charge/${c.id}/carry-forward">
+        <input type="hidden" name="amount" value="${outstanding}">
+        <input type="hidden" name="destinationMonth" value="${currentMonth.month}">
+        <button class="btn" type="submit">Confirm move to ${currentMonth.label}</button>
+      </form>
+    </section>` : "";
 
   const paymentRows = payments.map((p) => `
     <tr>
@@ -489,7 +509,7 @@ export async function chargeDetailPage(id, { floorId, billing, search, due, undo
       </form>
     </div>` : ""}
 
-    ${isDeposit ? "" : `<div class="card" style="padding:18px 20px;">
+    ${isDeposit || carriedAmount ? "" : `<div class="card" style="padding:18px 20px;">
       <h2>Edit the amount due</h2>
       <p style="font-size:12.5px;color:var(--ink-faint);margin:-6px 0 14px;">Correct a wrong figure, prorate a partial month, or add a late fee — the due stays active, just for a different amount.</p>
       <form method="post" action="/rent/${c.id}/edit-amount" style="display:flex;flex-direction:column;gap:14px;">
@@ -501,7 +521,7 @@ export async function chargeDetailPage(id, { floorId, billing, search, due, undo
       </form>
     </div>`}
 
-    <div class="card" style="padding:18px 20px;">
+    ${!carriedAmount || outstanding > 0 ? `<div class="card" style="padding:18px 20px;">
       <h2>Waive this due</h2>
       <p style="font-size:12.5px;color:var(--ink-faint);margin:-6px 0 14px;">Sets this charge to ₹0 without deleting it — it stays in the record, and reloading won't bring it back.</p>
       <form method="post" action="/rent/${c.id}/waive" style="display:flex;flex-direction:column;gap:14px;">
@@ -510,7 +530,7 @@ export async function chargeDetailPage(id, { floorId, billing, search, due, undo
         <label class="field"><span>Reason</span><input name="reason" placeholder="e.g. travelling, discount"></label>
         <div><button class="btn danger" type="submit">${icon(ICON.check, 14)} Confirm waive</button></div>
       </form>
-    </div>`;
+    </div>` : ""}`;
 
   return `
     <div class="toolbar">
@@ -530,9 +550,14 @@ export async function chargeDetailPage(id, { floorId, billing, search, due, undo
         <div><div class="lbl">Status</div><div style="margin-top:7px;">${statusPill}</div></div>
       </div>
       ${adjustedNote}
+      ${carryNote ? `<div style="margin-top:10px;">${escapeHtml(carryNote)}
+        ${c.carried_to_id ? `<a href="/rent/charge/${c.carried_to_id}">View moved balance</a>` : ""}
+        ${c.carried_from_charge_id ? `<a href="/rent/charge/${c.carried_from_charge_id}">View original due</a>` : ""}
+      </div>` : ""}
     </div>
 
     <div style="display:flex;flex-direction:column;gap:16px;max-width:560px;">
+      ${carrySection}
       ${actionSections}
     </div>
 

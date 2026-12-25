@@ -332,10 +332,19 @@ async function login(page) {
   const waHref = await page.locator('a.icon-btn.wa').first().getAttribute("href");
   check("Tenant profile phone shows a WhatsApp icon linking to wa.me/91<number>", waHref === "https://wa.me/919999900000", waHref);
   await detailsCard.locator("summary", { hasText: "Edit phone" }).click();
-  await detailsCard.getByLabel("Phone number").fill("09000000009");
+  const updatedPhone = "09000000101";
+  await detailsCard.getByLabel("Phone number").fill(updatedPhone);
   await detailsCard.getByRole("button", { name: "Save phone" }).click();
   check("Updating just the phone saves a leading zero and preserves the deposit",
-    (await detailsCard.innerText()).includes("09000000009") && await savedDeposit.innerText() === "₹2,750");
+    (await detailsCard.innerText()).includes(updatedPhone) && await savedDeposit.innerText() === "₹2,750");
+  await page.goto(`${BASE}/tenants?q=101`);
+  const exactRooms = await page.locator('.tenant-table-wrap td[data-label="Room"]').allInnerTexts();
+  check("Searching for room 101 excludes tenants whose phone matches in another room",
+    exactRooms.length > 0 && exactRooms.every((room) => room.startsWith("101-")));
+  await page.goto(`${BASE}/tenants?q=${updatedPhone}`);
+  check("Searching for the full phone number still finds the tenant",
+    await page.locator('.tenant-table-wrap .card-id', { hasText: "Test Tenant E2E" }).count() === 1);
+  await page.goto(afterAddUrl);
   await depositChargeRow.locator('label[title="Record a payment"]').click();
   const depositPayment = depositChargeRow.locator('form[action$="/pay"]');
   await depositPayment.locator('select[name="accountId"]').selectOption({ label: "Cash" });
@@ -430,16 +439,17 @@ async function login(page) {
   const searchableRentRow = mainTable.locator("tbody tr").filter({
     has: page.getByRole("link", { name: "Undo payment", exact: true }),
   }).first();
-  const searchableRoom = (await searchableRentRow.locator('td[data-label="Room"]').innerText()).trim();
+  const searchableRoom = (await searchableRentRow.locator('td[data-label="Room"]').innerText()).split("\n")[0].trim();
   const searchableTenant = (await searchableRentRow.locator("a.card-id").innerText()).trim();
   const rentFilterForm = page.getByRole("form", { name: "Filter results" });
   const rentSearch = rentFilterForm.getByRole("searchbox", { name: "Tenant name or room number" });
   await rentSearch.fill(searchableRoom.toLowerCase());
   await rentFilterForm.getByRole("button", { name: "Show results" }).click();
   await page.waitForLoadState("networkidle");
-  const matchedRentRooms = await mainTable.locator('tbody td[data-label="Room"]').allInnerTexts();
+  const matchedRentRooms = (await mainTable.locator('tbody td[data-label="Room"]').allInnerTexts())
+    .map((room) => room.split("\n")[0].trim());
   check("Rent Collection filters by room number without case sensitivity",
-    matchedRentRooms.length > 0 && matchedRentRooms.every((room) => room.toLowerCase().includes(searchableRoom.toLowerCase())));
+    matchedRentRooms.length > 0 && matchedRentRooms.every((room) => room.toLowerCase() === searchableRoom.toLowerCase()));
   await searchableRentRow.getByRole("link", { name: "Undo payment" }).click();
   const undoPayment = page.getByRole("region", { name: "Undo payment" });
   check("Undo shows the receipt and asks for confirmation",

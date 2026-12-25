@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { reportMonth } from "./period.js";
 
 export function escapeHtml(s) {
   if (s === null || s === undefined) return "";
@@ -28,6 +29,18 @@ export function money(n) {
   if (rest !== "") last3 = "," + last3;
   rest = rest.replace(/\B(?=(\d{2})+(?!\d))/g, ",");
   return (neg ? "-₹" : "₹") + rest + last3;
+}
+
+export function rentCarryNote(charge) {
+  const monthLabel = (year, month) => reportMonth(`${year}-${String(month).padStart(2, "0")}`).label;
+  const notes = [];
+  if (charge.carried_from_charge_id) {
+    notes.push(`Carried from ${monthLabel(charge.carried_from_year, charge.carried_from_month)}`);
+  }
+  if (charge.carried_to_id) {
+    notes.push(`${money(charge.carried_forward_amount)} moved to ${monthLabel(charge.carried_to_year, charge.carried_to_month)}`);
+  }
+  return notes.join(" · ");
 }
 
 export function pill(label, kind) {

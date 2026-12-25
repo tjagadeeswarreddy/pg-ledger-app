@@ -51,6 +51,8 @@ const formNotices = {
   "payment-edit-failed": { kind: "bad", text: "Payment was not updated. Check the amount and receiving account, then try again." },
   "charge-saved": { kind: "good", text: "Charge added." },
   "charge-failed": { kind: "bad", text: "Charge was not added. Check the date, amount and any existing charge for this period." },
+  "rent-carried": { kind: "good", text: "The unpaid rent was moved to this month." },
+  "rent-carry-failed": { kind: "bad", text: "The rent could not be moved. Review the remaining balance and try again." },
   "phone-saved": { kind: "good", text: "Tenant phone number updated." },
   "complaint-saved": { kind: "good", text: "Complaint saved." },
   "complaint-status-updated": { kind: "good", text: "Complaint status updated." },
@@ -442,6 +444,19 @@ const server = http.createServer(async (req, res) => {
       });
       if (!body) { res.writeHead(404); return res.end("Not found"); }
       return sendHtml(res, 200, layout({ title: "Manage due", active: "/rent", user, body, flash }));
+    }
+    const carryRentMatch = path.match(/^\/rent\/charge\/(\d+)\/carry-forward$/);
+    if (carryRentMatch && req.method === "POST") {
+      const form = await parseForm(req);
+      const id = carryRentMatch[1];
+      if (!isDatabaseId(id)) { res.writeHead(404); return res.end("Not found"); }
+      try {
+        const carriedId = await repo.carryRentForward(id, form);
+        return redirect(res, localRedirect(`/rent/charge/${carriedId}`, null, "rent-carried"));
+      } catch (error) {
+        console.error("carry-rent-forward:", error.message);
+        return redirect(res, localRedirect(`/rent/charge/${id}`, null, "rent-carry-failed") + "#carry-forward");
+      }
     }
     const undoRentPaymentMatch = path.match(/^\/rent\/charge\/(\d+)\/undo$/);
     if (undoRentPaymentMatch && req.method === "POST") {
