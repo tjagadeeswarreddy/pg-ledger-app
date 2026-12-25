@@ -261,7 +261,7 @@ export async function tenantNewPage() {
       <div class="grid3">
         <label class="field"><span>Joining date</span><input type="date" name="joiningDate" required value="${new Date().toISOString().slice(0, 10)}"></label>
         <label class="field"><span>Monthly rent</span><input type="number" name="monthlyRent" id="rentInput" required></label>
-        <label class="field"><span>Deposit paid</span><input type="number" name="depositAmount" id="depositInput"></label>
+        <label class="field"><span>Deposit paid</span><input type="number" name="depositAmount" value="2000"></label>
       </div>
       <div class="grid3">
         <label class="field"><span>Rent due day of month</span><input type="number" name="rentDueDay" min="1" max="28" value="5" required></label>
@@ -275,7 +275,6 @@ export async function tenantNewPage() {
       const roomSel = document.getElementById('roomSel');
       const bedSel = document.getElementById('bedSel');
       const rentInput = document.getElementById('rentInput');
-      const depositInput = document.getElementById('depositInput');
       const tenantForm = document.getElementById('tenantForm');
       const formError = document.getElementById('formError');
       roomSel.addEventListener('change', () => {
@@ -293,7 +292,6 @@ export async function tenantNewPage() {
         const sel = roomSel.selectedOptions[0];
         if (sel) {
           rentInput.value = sel.dataset.rent;
-          depositInput.value = 2000;
         }
       });
 
@@ -359,7 +357,7 @@ export async function tenantEditPage(id) {
       <div class="grid3">
         <label class="field"><span>Joining date</span><input type="date" name="joiningDate" required value="${t.joining_date}"></label>
         <label class="field"><span>Monthly rent</span><input type="number" name="monthlyRent" id="rentInput" required value="${t.monthly_rent}"></label>
-        <label class="field"><span>Deposit paid</span><input type="number" name="depositAmount" id="depositInput" value="${t.deposit_amount}"></label>
+        <label class="field"><span>Deposit paid</span><input type="number" name="depositAmount" value="${t.deposit_amount}"></label>
       </div>
       <div class="grid3">
         <label class="field"><span>Rent due day of month</span><input type="number" name="rentDueDay" min="1" max="28" required value="${t.rent_due_day || 5}"></label>
@@ -372,7 +370,6 @@ export async function tenantEditPage(id) {
       const roomSel = document.getElementById('roomSel');
       const bedSel = document.getElementById('bedSel');
       const rentInput = document.getElementById('rentInput');
-      const depositInput = document.getElementById('depositInput');
       const currentBed = ${Number(t.bed_no)};
 
       function populateBeds(autofillRent) {
@@ -393,13 +390,12 @@ export async function tenantEditPage(id) {
           const sel = roomSel.selectedOptions[0];
           if (sel) {
             rentInput.value = sel.dataset.rent;
-            depositInput.value = Number(sel.dataset.rent) * 2;
           }
         }
       }
-      // Initial load: populate beds for the tenant's current room, keep their existing rent/deposit as-is.
+      // Initial load keeps the tenant's existing rent.
       populateBeds(false);
-      // Only re-fill rent/deposit from the room's default when the owner actively picks a different room.
+      // A new room supplies its default rent. The deposit stays as entered.
       roomSel.addEventListener('change', () => populateBeds(true));
     </script>
   `;
