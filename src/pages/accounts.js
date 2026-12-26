@@ -12,10 +12,11 @@ function dailyIncome({ receipts, period, accountName }) {
   for (const receipt of receipts) {
     const date = receipt.pay_date;
     const amount = Number(receipt.amount);
-    if (!days.has(date)) days.set(date, { receipts: [], total: 0 });
+    if (!days.has(date)) days.set(date, { receipts: [], total: 0, dailyStayTotal: 0 });
     const day = days.get(date);
     day.receipts.push(receipt);
     day.total += amount;
+    if (receipt.service_date) day.dailyStayTotal += amount;
     monthTotal += amount;
   }
 
@@ -24,6 +25,7 @@ function dailyIncome({ receipts, period, accountName }) {
       <summary>
         <span><time datetime="${date}">${incomeDayLabel.format(new Date(`${date}T00:00:00Z`))}</time>
           <span class="daily-income-context">${day.receipts.length} ${day.receipts.length === 1 ? "receipt" : "receipts"}</span>
+          ${day.dailyStayTotal ? `<span class="daily-income-context">Daily-stay rent ${money(day.dailyStayTotal)}</span>` : ""}
         </span>
         <strong class="mono">${money(day.total)}</strong>
         ${icon(ICON.chevron, 14)}
@@ -31,7 +33,7 @@ function dailyIncome({ receipts, period, accountName }) {
       <ul class="daily-income-receipts" role="list">
         ${day.receipts.map((receipt) => `<li>
           <span>${escapeHtml(receipt.full_name)}
-            <span class="daily-income-context">Room ${escapeHtml(receipt.room_no)} · ${escapeHtml(receipt.account_name)} · ${escapeHtml(receipt.mode.replaceAll("_", " "))}</span>
+            <span class="daily-income-context">Room ${escapeHtml(receipt.room_no)} · ${escapeHtml(receipt.account_name)} · ${escapeHtml(receipt.mode.replaceAll("_", " "))}${receipt.service_date ? " · Daily stay" : ""}</span>
           </span>
           <span class="mono">${money(receipt.amount)}</span>
         </li>`).join("")}
@@ -73,6 +75,7 @@ export async function accountsPage({ month, chartMonth, accountId, spending, inv
   ]);
   const totalPgExpenses = incomeRows.reduce((sum, row) => sum + Number(row.pg_expenses), 0);
   const totalPersonalSpending = incomeRows.reduce((sum, row) => sum + Number(row.personal_spending), 0);
+  const dailyStayIncome = receipts.reduce((sum, receipt) => sum + (receipt.service_date ? Number(receipt.amount) : 0), 0);
 
   const incomeTableRows = incomeRows.map((r) => {
     const active = r.is_active === "t" || r.is_active === true;
@@ -145,7 +148,7 @@ export async function accountsPage({ month, chartMonth, accountId, spending, inv
       </details>
     </div>
     ${monthFilter("/accounts", chartPeriod, { accountId: activeFilter, spending: selectedSpending, investmentCategory: selectedCategory?.value })}
-    ${cashFlowChart({ rows: cashFlow, period, accounts, accountId: activeFilter, spending: selectedSpending, investmentCategories, selectedCategory })}
+    ${cashFlowChart({ rows: cashFlow, period, accounts, accountId: activeFilter, spending: selectedSpending, investmentCategories, selectedCategory, dailyStayIncome })}
     ${dailyIncome({ receipts, period, accountName: selectedAccount?.name })}
     <div id="account-month-summary" class="card" style="padding:6px 20px;margin-bottom:20px;">
       <h2 style="padding-top:12px;">Income and expenses by account · ${period.label}</h2>

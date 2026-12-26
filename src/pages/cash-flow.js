@@ -20,7 +20,7 @@ function axisBound(amount) {
   return Math.ceil(amount / step) * step;
 }
 
-export function cashFlowChart({ rows, period, accounts, accountId, spending, investmentCategories = [], selectedCategory }) {
+export function cashFlowChart({ rows, period, accounts, accountId, spending, investmentCategories = [], selectedCategory, dailyStayIncome }) {
   const months = rows.map((row) => {
     const income = Number(row.income);
     const pg = Number(row.pg_expenses);
@@ -107,7 +107,8 @@ export function cashFlowChart({ rows, period, accounts, accountId, spending, inv
       </header>
       <h3 class="cash-flow-selection" id="cash-flow-selection">${period.label} totals</h3>
       <dl class="cash-flow-totals" aria-labelledby="cash-flow-selection">
-        <div><dt>Rent received</dt><dd>${money(selected.income)}</dd></div>
+        <div><dt>Rent received</dt><dd>${money(selected.income)}
+          <span class="daily-income-context">Includes ${money(dailyStayIncome)} from daily stays</span></dd></div>
         <div><dt>PG expenses</dt><dd>${money(selected.pg)}</dd></div>
         <div><dt>PG profit</dt><dd class="${selected.profit < 0 ? "cash-flow-negative" : ""}">${money(selected.profit)}</dd></div>
         <div><dt>Personal spending</dt><dd>${money(selected.personal)}</dd>
