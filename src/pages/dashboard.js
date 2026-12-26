@@ -1,6 +1,26 @@
-import { money, pill, escapeHtml } from "../render.js";
+import { money, pill, escapeHtml, icon, ICON } from "../render.js";
 import * as repo from "../repo.js";
 import { ledgerDate, reportMonth } from "../period.js";
+
+function incomeDifference(income) {
+  const amounts = [
+    ["Rent from previous months", income.previous_rent],
+    ["Payments on waived charges for this month", income.waived_rent],
+    ["Rent for future months", income.future_rent],
+    ["Payments on other inactive charges for this month", income.inactive_rent],
+    ["Receipts without a linked charge", income.unassigned_rent],
+    ["This month’s rent received in other months", -income.received_other_months],
+  ].filter(([, amount]) => amount !== 0);
+  if (!amounts.length) return "";
+  const signedMoney = (amount) => `${amount > 0 ? "+" : ""}${money(amount)}`;
+  return `
+    <details class="card income-difference">
+      <summary><strong>Why the rent totals differ</strong>
+        <span class="mono">${signedMoney(income.received - income.collected)}</span>${icon(ICON.chevron, 16)}</summary>
+      <p>Collected is based on the month rent was billed for. Income received is based on the payment date.${income.waived_rent ? " Recorded payments on waived charges still count as income." : ""}</p>
+      <dl>${amounts.map(([label, amount]) => `<div><dt>${label}</dt><dd class="mono">${signedMoney(amount)}</dd></div>`).join("")}</dl>
+    </details>`;
+}
 
 export async function dashboardPage() {
   const today = ledgerDate();
@@ -139,6 +159,7 @@ export async function dashboardPage() {
         <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;"><a href="/accounts?month=${period.month}">View by account</a></div>
       </div>
     </div>
+    ${incomeDifference(kpis.income)}
 
     <div class="card" style="padding:18px 20px;margin-bottom:20px;">
       <h2>Coming up</h2>

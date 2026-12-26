@@ -907,8 +907,10 @@ export async function listAllAccounts() {
 // so voiding or correcting a record doesn't inflate monthly income or expenses.
 const investmentExpenseSql = `spending_type = 'personal' AND lower(btrim(category)) = ${lit(investmentCategory.toLowerCase())}`;
 const normalizedInvestmentCategorySql = "COALESCE(lower(btrim(investment_category)), '')";
-const accountIncomeReceiptSql = `p.status = 'active' AND COALESCE(rc.charge_type, 'rent') = 'rent'
-  AND p.pay_date >= $1 AND p.pay_date < $2 AND ($3::integer IS NULL OR p.account_id = $3)`;
+const recordedRentReceiptSql = "p.status = 'active' AND COALESCE(rc.charge_type, 'rent') = 'rent'";
+const receiptMonthSql = "p.pay_date >= $1 AND p.pay_date < $2";
+const accountIncomeReceiptSql = `${recordedRentReceiptSql} AND ${receiptMonthSql}
+  AND ($3::integer IS NULL OR p.account_id = $3)`;
 
 function monthlyAccountActivity(investmentFilter = "") {
   return `
@@ -972,7 +974,7 @@ export async function monthlyCashFlow(period, accountId = null, investmentFilter
 
 export async function accountIncomePayments(accountId, period) {
   return query(`
-    SELECT p.id, p.amount, p.pay_date, p.mode, t.full_name,
+    SELECT p.id, p.amount, p.pay_date, p.mode, t.full_name, rc.service_date,
       COALESCE(rc.billed_room_no, r.room_no) AS room_no, a.name AS account_name
     FROM payments p JOIN tenants t ON p.tenant_id = t.id LEFT JOIN rent_charges rc ON rc.id = p.rent_charge_id
     JOIN rooms r ON r.id = COALESCE(rc.billed_room_id, t.room_id)
@@ -1171,20 +1173,45 @@ export async function updateComplaintStatus(id, status) {
 
 // ---------- Dashboard ----------
 
+async function rentIncomeBreakdown(period, year, month) {
+  const row = await one(`
+    WITH receipts AS (
+      SELECT p.amount, (${receiptMonthSql}) AS received_this_month, rc.status AS charge_status,
+        (rc.period_year - $3::integer) * 12 + rc.period_month - $4::integer AS billed_month_offset
+      FROM payments p LEFT JOIN rent_charges rc ON rc.id = p.rent_charge_id
+      WHERE ${recordedRentReceiptSql} AND ((${receiptMonthSql})
+        OR (rc.period_year = $3 AND rc.period_month = $4 AND rc.status = 'active'))
+    )
+    SELECT
+      COALESCE(sum(amount) FILTER (WHERE billed_month_offset = 0 AND charge_status = 'active'), 0) AS collected,
+      COALESCE(sum(amount) FILTER (WHERE received_this_month), 0) AS received,
+      COALESCE(sum(amount) FILTER (WHERE received_this_month AND billed_month_offset < 0), 0) AS previous_rent,
+      COALESCE(sum(amount) FILTER (WHERE received_this_month AND billed_month_offset > 0), 0) AS future_rent,
+      COALESCE(sum(amount) FILTER (WHERE received_this_month AND billed_month_offset = 0 AND charge_status = 'waived'), 0) AS waived_rent,
+      COALESCE(sum(amount) FILTER (WHERE received_this_month AND billed_month_offset = 0 AND charge_status NOT IN ('active', 'waived')), 0) AS inactive_rent,
+      COALESCE(sum(amount) FILTER (WHERE received_this_month AND billed_month_offset IS NULL), 0) AS unassigned_rent,
+      COALESCE(sum(amount) FILTER (WHERE NOT received_this_month AND billed_month_offset = 0 AND charge_status = 'active'), 0) AS received_other_months
+    FROM receipts`, [period.start, period.end, year, month]);
+  return Object.fromEntries(Object.entries(row).map(([key, amount]) => [key, Number(amount)]));
+}
+
 export async function dashboardKpis(year, month, floors) {
-  const occ = await one(`
-    SELECT (SELECT count(*) FROM tenants WHERE status = 'active') AS occupied,
-      (SELECT COALESCE(sum(sharing_type), 0) FROM rooms WHERE status = 'active') AS total_beds`);
-  const receipts = await accountsIncomeSummary(reportMonth(`${year}-${String(month).padStart(2, "0")}`));
+  const period = reportMonth(`${year}-${String(month).padStart(2, "0")}`);
+  const [occ, income] = await Promise.all([
+    one(`SELECT (SELECT count(*) FROM tenants WHERE status = 'active') AS occupied,
+      (SELECT COALESCE(sum(sharing_type), 0) FROM rooms WHERE status = 'active') AS total_beds`),
+    rentIncomeBreakdown(period, year, month),
+  ]);
 
   return {
     expected: floors.reduce((sum, floor) => sum + Number(floor.expected), 0),
-    collected: floors.reduce((sum, floor) => sum + Number(floor.actual), 0),
+    collected: income.collected,
     outstanding: floors.reduce((sum, floor) => sum + Number(floor.outstanding), 0),
     overdueCount: floors.reduce((sum, floor) => sum + Number(floor.overdue_count), 0),
     occupied: Number(occ.occupied),
     totalBeds: Number(occ.total_beds),
-    receipts: receipts.total,
+    receipts: income.received,
+    income,
   };
 }
 

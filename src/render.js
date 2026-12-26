@@ -546,6 +546,17 @@ export const BASE_CSS = `
   }
   .grid4 { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:14px; }
   .dashboard-kpis .mono { font-size:clamp(17px, 5vw, 23px); overflow-wrap:anywhere; }
+  .income-difference { padding:0 16px; margin-bottom:20px; }
+  .income-difference > summary { display:grid; grid-template-columns:minmax(0, 1fr) auto auto; align-items:center;
+    gap:10px; min-height:44px; padding:10px 0; cursor:pointer; list-style:none; }
+  .income-difference > summary::-webkit-details-marker { display:none; }
+  .income-difference > summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .income-difference[open] > summary > svg { transform:rotate(180deg); }
+  .income-difference p { margin:0 0 8px; color:var(--ink-soft); font-size:13px; }
+  .income-difference dl { margin:0 0 12px; }
+  .income-difference dl > div { display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:10px;
+    padding:6px 0; border-top:1px solid var(--line); font-size:13px; overflow-wrap:anywhere; }
+  .income-difference dd { margin:0; }
   .today-panel { padding:16px 18px; margin-bottom:16px; }
   .today-heading { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:12px; }
   .today-heading h2 { margin:0; font-size:17px; }
