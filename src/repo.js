@@ -907,6 +907,8 @@ export async function listAllAccounts() {
 // so voiding or correcting a record doesn't inflate monthly income or expenses.
 const investmentExpenseSql = `spending_type = 'personal' AND lower(btrim(category)) = ${lit(investmentCategory.toLowerCase())}`;
 const normalizedInvestmentCategorySql = "COALESCE(lower(btrim(investment_category)), '')";
+const accountIncomeReceiptSql = `p.status = 'active' AND COALESCE(rc.charge_type, 'rent') = 'rent'
+  AND p.pay_date >= $1 AND p.pay_date < $2 AND ($3::integer IS NULL OR p.account_id = $3)`;
 
 function monthlyAccountActivity(investmentFilter = "") {
   return `
@@ -914,13 +916,11 @@ function monthlyAccountActivity(investmentFilter = "") {
     sum(pg_expenses) AS pg_expenses, sum(personal_spending) AS personal_spending,
     sum(investments) AS investments
   FROM (
-    SELECT account_id, date_trunc('month', pay_date::timestamp)::date AS month_start,
-      sum(amount) AS income, 0 AS pg_expenses, 0 AS personal_spending, 0 AS investments
-    FROM payments
-    WHERE status = 'active' AND pay_date >= $1 AND pay_date < $2
-      AND ($3::integer IS NULL OR account_id = $3)
-      AND NOT EXISTS (SELECT 1 FROM rent_charges rc WHERE rc.id = payments.rent_charge_id AND rc.charge_type = 'deposit')
-    GROUP BY account_id, month_start
+    SELECT p.account_id, date_trunc('month', p.pay_date::timestamp)::date AS month_start,
+      sum(p.amount) AS income, 0 AS pg_expenses, 0 AS personal_spending, 0 AS investments
+    FROM payments p LEFT JOIN rent_charges rc ON rc.id = p.rent_charge_id
+    WHERE ${accountIncomeReceiptSql}
+    GROUP BY p.account_id, month_start
     UNION ALL
     SELECT account_id, date_trunc('month', expense_date::timestamp)::date AS month_start,
       0 AS income, COALESCE(sum(amount) FILTER (WHERE spending_type = 'pg'), 0) AS pg_expenses,
@@ -972,13 +972,13 @@ export async function monthlyCashFlow(period, accountId = null, investmentFilter
 
 export async function accountIncomePayments(accountId, period) {
   return query(`
-    SELECT p.id, p.amount, p.pay_date, p.mode, t.full_name, COALESCE(rc.billed_room_no, r.room_no) AS room_no
+    SELECT p.id, p.amount, p.pay_date, p.mode, t.full_name,
+      COALESCE(rc.billed_room_no, r.room_no) AS room_no, a.name AS account_name
     FROM payments p JOIN tenants t ON p.tenant_id = t.id LEFT JOIN rent_charges rc ON rc.id = p.rent_charge_id
     JOIN rooms r ON r.id = COALESCE(rc.billed_room_id, t.room_id)
-    WHERE p.account_id = ${Number(accountId)} AND p.status = 'active'
-      AND COALESCE(rc.charge_type, 'rent') = 'rent'
-      AND p.pay_date >= ${lit(period.start)} AND p.pay_date < ${lit(period.end)}
-    ORDER BY p.pay_date DESC, p.id DESC`);
+    JOIN accounts a ON a.id = p.account_id
+    WHERE ${accountIncomeReceiptSql}
+    ORDER BY p.pay_date DESC, p.id DESC`, [period.start, period.end, accountId]);
 }
 
 export async function createAccount({ name, type, openingBalance }) {

@@ -4,6 +4,53 @@ import { cashFlowWindowStart, reportMonth } from "../period.js";
 import { cashFlowChart } from "./cash-flow.js";
 import { chartSpendingFilter } from "../spending.js";
 
+const incomeDayLabel = new Intl.DateTimeFormat("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+
+function dailyIncome({ receipts, period, accountName }) {
+  const days = new Map();
+  let monthTotal = 0;
+  for (const receipt of receipts) {
+    const date = receipt.pay_date;
+    const amount = Number(receipt.amount);
+    if (!days.has(date)) days.set(date, { receipts: [], total: 0 });
+    const day = days.get(date);
+    day.receipts.push(receipt);
+    day.total += amount;
+    monthTotal += amount;
+  }
+
+  const dayRows = [...days].map(([date, day]) => `
+    <details class="daily-income-day">
+      <summary>
+        <span><time datetime="${date}">${incomeDayLabel.format(new Date(`${date}T00:00:00Z`))}</time>
+          <span class="daily-income-context">${day.receipts.length} ${day.receipts.length === 1 ? "receipt" : "receipts"}</span>
+        </span>
+        <strong class="mono">${money(day.total)}</strong>
+        ${icon(ICON.chevron, 14)}
+      </summary>
+      <ul class="daily-income-receipts" role="list">
+        ${day.receipts.map((receipt) => `<li>
+          <span>${escapeHtml(receipt.full_name)}
+            <span class="daily-income-context">Room ${escapeHtml(receipt.room_no)} · ${escapeHtml(receipt.account_name)} · ${escapeHtml(receipt.mode.replaceAll("_", " "))}</span>
+          </span>
+          <span class="mono">${money(receipt.amount)}</span>
+        </li>`).join("")}
+      </ul>
+    </details>`).join("");
+
+  return `
+    <details class="card daily-income">
+      <summary>
+        <span><strong>Daily income</strong>
+          <span class="daily-income-context">${period.label} · ${escapeHtml(accountName || "All accounts")}</span>
+        </span>
+        <strong class="mono daily-income-total">${money(monthTotal)}</strong>
+        ${icon(ICON.chevron, 16)}
+      </summary>
+      ${dayRows || '<p class="daily-income-empty">No rent receipts for this month and account.</p>'}
+    </details>`;
+}
+
 export async function accountsPage({ month, chartMonth, accountId, spending, investmentCategory } = {}) {
   const period = reportMonth(month);
   const requestedChart = reportMonth(chartMonth);
@@ -20,8 +67,9 @@ export async function accountsPage({ month, chartMonth, accountId, spending, inv
     { value: "uncategorized", key: "", label: "Uncategorized" },
   ] : [];
   const selectedCategory = investmentCategories.find(({ value }) => value === investmentCategory);
-  const [{ rows: incomeRows, total: incomeTotal }, cashFlow] = await Promise.all([
+  const [{ rows: incomeRows, total: incomeTotal }, cashFlow, receipts] = await Promise.all([
     repo.accountsIncomeSummary(period, activeFilter), repo.monthlyCashFlow(chartPeriod, activeFilter, selectedCategory?.key),
+    repo.accountIncomePayments(activeFilter, period),
   ]);
   const totalPgExpenses = incomeRows.reduce((sum, row) => sum + Number(row.pg_expenses), 0);
   const totalPersonalSpending = incomeRows.reduce((sum, row) => sum + Number(row.personal_spending), 0);
@@ -98,6 +146,7 @@ export async function accountsPage({ month, chartMonth, accountId, spending, inv
     </div>
     ${monthFilter("/accounts", chartPeriod, { accountId: activeFilter, spending: selectedSpending, investmentCategory: selectedCategory?.value })}
     ${cashFlowChart({ rows: cashFlow, period, accounts, accountId: activeFilter, spending: selectedSpending, investmentCategories, selectedCategory })}
+    ${dailyIncome({ receipts, period, accountName: selectedAccount?.name })}
     <div id="account-month-summary" class="card" style="padding:6px 20px;margin-bottom:20px;">
       <h2 style="padding-top:12px;">Income and expenses by account · ${period.label}</h2>
       <table class="responsive">
