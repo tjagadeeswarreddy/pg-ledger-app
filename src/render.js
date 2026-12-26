@@ -508,6 +508,18 @@ export const BASE_CSS = `
     height:var(--bar-size); border-radius:3px; }
   .cash-flow-month-label { font-weight:600; font-size:13px; }
   .cash-flow-month-net { font-family:'IBM Plex Mono', monospace; font-size:11px; color:var(--ink-soft); white-space:nowrap; }
+  .daily-income { margin-bottom:16px; padding:0 16px; }
+  .daily-income summary { display:grid; grid-template-columns:minmax(0, 1fr) auto auto; align-items:center;
+    gap:10px; min-height:44px; padding:10px 0; cursor:pointer; list-style:none; overflow-wrap:anywhere; }
+  .daily-income summary::-webkit-details-marker { display:none; }
+  .daily-income summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .daily-income[open] > summary > svg, .daily-income-day[open] > summary > svg { transform:rotate(180deg); }
+  .daily-income-day { border-top:1px solid var(--line); }
+  .daily-income-context { display:block; margin-top:3px; color:var(--ink-soft); font-size:12px; font-weight:400; }
+  .daily-income-receipts { list-style:none; margin:0 0 10px; padding:0 10px; border-left:2px solid var(--line); }
+  .daily-income-receipts > li { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:start;
+    gap:8px; padding:6px 0; overflow-wrap:anywhere; }
+  .daily-income-empty { margin:0; padding:8px 0 14px; color:var(--ink-soft); }
   #account-month-summary { scroll-margin-top:12px; }
   @media (max-width:700px) {
     .cash-flow { padding:14px; }

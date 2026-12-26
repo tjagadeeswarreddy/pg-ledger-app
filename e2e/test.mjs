@@ -679,12 +679,24 @@ async function login(page) {
   const cashFlow = page.getByRole("region", { name: "Monthly cash flow" });
   const monthLinks = cashFlow.getByRole("link", { name: /breakdown/ });
   check("Cash flow shows six selectable months", await monthLinks.count() === 6);
+  const dailyIncome = page.locator("details.daily-income");
+  check("Daily income starts collapsed directly below the cash-flow chart",
+    await cashFlow.evaluate((chart) => chart.nextElementSibling.matches("details.daily-income:not([open])")));
+  await dailyIncome.locator(":scope > summary").click();
+  const firstIncomeDay = dailyIncome.locator(".daily-income-day").first();
+  const firstIncomeReceipt = firstIncomeDay.locator(".daily-income-receipts li").first();
+  const receiptStartsHidden = !(await firstIncomeReceipt.isVisible());
+  await firstIncomeDay.locator("summary").click();
+  check("Opening a day reveals its receipts", receiptStartsHidden && await firstIncomeReceipt.isVisible());
+
   const accountFilter = cashFlow.getByRole("combobox", { name: "Account", exact: true });
   await accountFilter.selectOption({ label: "Cash" });
   const cashAccountId = await accountFilter.inputValue();
   await cashFlow.getByRole("button", { name: "Apply" }).click();
   check("Cash flow filters to Cash", new URL(page.url()).searchParams.get("accountId") === cashAccountId &&
     await page.locator("#account-month-summary tbody tr").count() === 1);
+  check("The daily total matches the selected account's monthly income",
+    await dailyIncome.locator(".daily-income-total").innerText() === await incomeCard.locator('tfoot [data-label="Income"]').innerText());
   const chartMonths = await cashFlow.locator(".cash-flow-month-label").allTextContents();
   await monthLinks.nth(4).click();
   const chartSelection = new URL(page.url());
@@ -695,6 +707,9 @@ async function login(page) {
     await page.locator("#account-month-summary h2").innerText() ===
       `Income and expenses by account · ${reportMonth(previousAccountMonth).label}` &&
     (await cashFlow.locator(".cash-flow-month-label").allTextContents()).join() === chartMonths.join());
+  check("Daily income follows the month selected in the chart and keeps the account",
+    (await dailyIncome.locator(":scope > summary .daily-income-context").innerText()) ===
+      `${reportMonth(previousAccountMonth).label} · Cash`);
   await monthLinks.first().click();
   check("Selecting the oldest visible month still shows the same six months",
     (await cashFlow.locator(".cash-flow-month-label").allTextContents()).join() === chartMonths.join() &&
