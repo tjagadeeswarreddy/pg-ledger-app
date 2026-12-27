@@ -69,14 +69,15 @@ export async function getRoom(id) {
 }
 
 export async function createRoom({ floorId, roomNo, sharingType, defaultRent }) {
+  const rent = requiredWholeAmount(defaultRent, "rent per bed");
   return one(`INSERT INTO rooms(floor_id, room_no, sharing_type, default_rent)
-    VALUES (${Number(floorId)}, ${lit(roomNo)}, ${Number(sharingType)}, ${Number(defaultRent)}) RETURNING *`);
+    VALUES (${Number(floorId)}, ${lit(roomNo)}, ${Number(sharingType)}, ${rent}) RETURNING *`);
 }
 
 export async function updateRoom(id, { roomNo, sharingType, defaultRent }) {
   id = Number(id);
   sharingType = Number(sharingType);
-  defaultRent = Number(defaultRent);
+  defaultRent = requiredWholeAmount(defaultRent, "rent per bed");
 
   return tx(async (db) => {
     const room = await db.one(`SELECT * FROM rooms WHERE id = ${id} FOR NO KEY UPDATE`);
@@ -210,6 +211,7 @@ async function checkBed(db, roomId, bedNo, tenantId = null) {
 }
 
 export async function createTenant(input) {
+  const monthlyRent = input.billingType === "daily" ? 0 : requiredWholeAmount(input.monthlyRent, "monthly rent");
   return tx(async (db) => {
     const room = await checkBed(db, input.roomId, input.bedNo);
     const deposit = input.trackDeposit ? nonnegativeWholeAmount(input.depositAmount, "deposit amount") : Number(input.depositAmount) || 0;
@@ -220,7 +222,7 @@ export async function createTenant(input) {
       VALUES (${Number(input.roomId)}, ${Number(input.bedNo)}, ${lit(input.fullName)}, ${lit(input.phone?.trim() || null)},
         ${lit(input.altPhone)}, ${lit(input.emergencyName)}, ${lit(input.emergencyPhone)}, ${lit(input.emergencyRelation)},
         ${lit(input.occupation)}, ${lit(input.idProofType)}, ${lit(input.idProofNumber)}, ${lit(input.joiningDate)},
-        ${Number(input.rentDueDay) || 5}, ${input.billingType === "daily" ? 0 : Number(input.monthlyRent)}, ${deposit},
+        ${Number(input.rentDueDay) || 5}, ${monthlyRent}, ${deposit},
         ${lit(input.trackDeposit ? null : input.depositPaidDate || null)}, ${lit(input.billingType === "daily" ? "daily" : "monthly")})
       RETURNING *`);
     if (input.trackDeposit) {
@@ -237,7 +239,11 @@ export async function createTenant(input) {
 }
 
 function nonnegativeWholeAmount(value, label) {
-  const amount = Number(value || 0);
+  return requiredWholeAmount(value || 0, label);
+}
+
+function requiredWholeAmount(value, label) {
+  const amount = String(value ?? "").trim() ? Number(value) : NaN;
   if (!Number.isInteger(amount) || amount < 0 || amount > 2147483647) {
     throw new Error("Enter a valid " + label + " in whole rupees.");
   }
@@ -281,6 +287,11 @@ async function recordDepositRefund(db, tenant, amount, date, accountId) {
 }
 
 export async function vacateTenant(id, { vacateDate, refundAmount, refundDate, refundAccountId }) {
+  const checkout = new Date(`${vacateDate}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(vacateDate) || !Number.isFinite(checkout.getTime()) || checkout.toISOString().slice(0, 10) !== vacateDate) {
+    throw new Error("Enter a valid vacate date.");
+  }
+  if (vacateDate > ledgerDate()) throw new Error("Use Give notice to schedule a future checkout.");
   const amount = nonnegativeWholeAmount(refundAmount, "refund amount");
   const date = refundDate || vacateDate;
   return tx(async (db) => {
@@ -329,6 +340,7 @@ export async function archiveTenant(id) {
 }
 
 export async function updateTenant(id, input) {
+  const monthlyRent = input.billingType === "daily" ? "monthly_rent" : requiredWholeAmount(input.monthlyRent, "monthly rent");
   return tx(async (db) => {
     await checkBed(db, input.roomId, input.bedNo, id);
     const current = await db.one("SELECT room_id, phone, deposit_amount, joining_date FROM tenants WHERE id = $1 AND status = 'active' FOR NO KEY UPDATE", [id]);
@@ -372,7 +384,7 @@ export async function updateTenant(id, input) {
         emergency_name = ${lit(input.emergencyName)}, emergency_phone = ${lit(input.emergencyPhone)},
         emergency_relation = ${lit(input.emergencyRelation)}, occupation = ${lit(input.occupation)},
         id_proof_type = ${lit(input.idProofType)}, id_proof_number = ${lit(input.idProofNumber)},
-        joining_date = ${lit(input.joiningDate)}, monthly_rent = ${input.billingType === "daily" ? "monthly_rent" : Number(input.monthlyRent)},
+        joining_date = ${lit(input.joiningDate)}, monthly_rent = ${monthlyRent},
         billing_type = ${input.billingType === "daily" ? "'daily'" : "CASE WHEN billing_type = 'daily' THEN 'monthly' ELSE billing_type END"},
         deposit_amount = ${deposit}, rent_due_day = ${Number(input.rentDueDay) || 5}
       WHERE id = ${Number(id)}
@@ -390,8 +402,8 @@ export async function updateTenantPhone(id, phone) {
 // pick up the new figure; nothing already billed changes), just without
 // having to open the full Edit Tenant form for a one-number change.
 export async function updateMonthlyRent(id, monthlyRent) {
-  const amount = Number(monthlyRent);
-  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter a valid monthly rent.");
+  const amount = requiredWholeAmount(monthlyRent, "monthly rent");
+  if (amount === 0) throw new Error("Enter a monthly rent greater than zero.");
   return one(`UPDATE tenants SET monthly_rent = ${amount} WHERE id = ${Number(id)} RETURNING *`);
 }
 
@@ -741,18 +753,21 @@ export async function carryChargeForward(id, { amount, destinationMonth }, today
 // overwritten; a charge that's currently waived can't be edited directly — reinstate
 // it first, so "how much is actually due right now" never has two competing answers.
 export async function editChargeAmount(id, newAmount, reason) {
-  const c = await one(`SELECT * FROM rent_charges WHERE id = ${Number(id)}`);
-  if (!c) throw new Error("Rent due not found.");
-  if (c.charge_type === "deposit") throw new Error("Change the deposit amount from Edit tenant.");
-  if (c.status === "waived") throw new Error("This due is waived — reinstate it before editing the amount.");
-  if (Number(c.carried_forward_amount)) throw new Error("Edit the carried balance from its new month.");
-  const amount = Number(newAmount);
-  if (!Number.isFinite(amount) || amount < 0) throw new Error("Enter a valid amount.");
-  const original = hasValue(c.original_amount) ? Number(c.original_amount) : Number(c.expected_amount);
-  return one(`UPDATE rent_charges SET
-      expected_amount = ${amount}, original_amount = ${original},
-      adjusted_reason = ${lit(reason || null)}, adjusted_at = now()
-    WHERE id = ${Number(id)} AND status = 'active' AND carried_forward_amount = 0 RETURNING *`);
+  const amount = requiredWholeAmount(newAmount, "amount due");
+  return tx(async (db) => {
+    const c = await db.one("SELECT * FROM rent_charges WHERE id = $1 FOR NO KEY UPDATE", [id]);
+    if (!c) throw new Error("Rent due not found.");
+    if (c.charge_type === "deposit") throw new Error("Change the deposit amount from Edit tenant.");
+    if (c.status === "waived") throw new Error("Reinstate this due before editing the amount.");
+    if (Number(c.carried_forward_amount)) throw new Error("Edit the carried balance from its new month.");
+    if (amount < await activePaymentTotal(db, id)) {
+      throw Object.assign(new Error("The amount due cannot be lower than the amount already collected."), { code: "CHARGE_BELOW_PAYMENTS" });
+    }
+    return db.one(`
+      UPDATE rent_charges SET expected_amount = $2, original_amount = COALESCE(original_amount, expected_amount),
+        adjusted_reason = $3, adjusted_at = now()
+      WHERE id = $1 RETURNING *`, [id, amount, reason || null]);
+  });
 }
 
 // ---------- Payments (record / void) ----------
@@ -1213,6 +1228,7 @@ export async function dashboardKpis(year, month, floors) {
 
   return {
     expected: floors.reduce((sum, floor) => sum + Number(floor.expected), 0),
+    applied: floors.reduce((sum, floor) => sum + Number(floor.applied), 0),
     collected: income.collected,
     outstanding: floors.reduce((sum, floor) => sum + Number(floor.outstanding), 0),
     overdueCount: floors.reduce((sum, floor) => sum + Number(floor.overdue_count), 0),
@@ -1229,6 +1245,7 @@ export async function floorPerformance(year, month) {
   return query(`
     WITH billed AS (
       SELECT COALESCE(rc.billed_room_id, t.room_id) AS room_id, t.id AS tenant_id, rc.expected_amount AS expected, COALESCE(paid.amount, 0) AS actual,
+        LEAST(COALESCE(paid.amount, 0), GREATEST(rc.expected_amount, 0)) AS applied,
         GREATEST(rc.expected_amount - COALESCE(paid.amount, 0), 0) AS outstanding,
         ${rentDueDateSql}
           < ${lit(today)} AS overdue
@@ -1239,9 +1256,10 @@ export async function floorPerformance(year, month) {
       WHERE rc.period_year = ${Number(year)} AND rc.period_month = ${Number(month)} AND rc.status = 'active'
         AND rc.charge_type = 'rent'
     ), projected AS (
-      SELECT room_id, id AS tenant_id, monthly_rent AS expected, 0 AS actual, 0 AS outstanding, false AS overdue
+      SELECT room_id, id AS tenant_id, monthly_rent AS expected, 0 AS actual, 0 AS applied, 0 AS outstanding, false AS overdue
       FROM tenants t
       WHERE t.status = 'active' AND COALESCE(t.billing_type, 'monthly') = 'monthly' AND t.joining_date < ${lit(period.end)}
+        AND t.monthly_rent > 0
         AND NOT EXISTS (
           SELECT 1 FROM rent_charges rc WHERE rc.tenant_id = t.id AND rc.service_date IS NULL AND rc.charge_type = 'rent'
             AND rc.carried_from_charge_id IS NULL
@@ -1251,7 +1269,7 @@ export async function floorPerformance(year, month) {
       SELECT * FROM billed UNION ALL SELECT * FROM projected
     )
     SELECT f.id, f.name, COALESCE(sum(x.expected), 0) AS expected,
-      COALESCE(sum(x.actual), 0) AS actual, COALESCE(sum(x.outstanding), 0) AS outstanding,
+      COALESCE(sum(x.actual), 0) AS actual, COALESCE(sum(x.applied), 0) AS applied, COALESCE(sum(x.outstanding), 0) AS outstanding,
       count(DISTINCT x.tenant_id) FILTER (WHERE x.outstanding > 0 AND x.overdue) AS overdue_count
     FROM floors f LEFT JOIN rooms r ON r.floor_id = f.id
     LEFT JOIN totals x ON x.room_id = r.id
@@ -1268,45 +1286,31 @@ export async function recentPayments(period, limit = 8) {
     ORDER BY p.created_at DESC LIMIT $3`, [period.start, period.end, limit]);
 }
 
-// The Dashboard's "Coming up" card — dues about to become due, and tenants
-// who've already said they're leaving. Both were previously invisible: the
-// dashboard only ever showed THIS month's already-known collected/outstanding
-// figures, nothing forward-looking.
-
-// Tenants who don't have a rent_charges row for the current month YET, but
-// will within `days` days. This relies on dashboardPage() already having
-// called ensureChargesForMonth() before this runs: that call auto-creates a
-// charge the moment a tenant's own due day arrives, so anyone still missing
-// one here is guaranteed to have a due day that hasn't arrived yet — never
-// one that's merely overdue and unnoticed. Due days are always 1–28 (the
-// Add/Edit Tenant form enforces that specifically so every month has that
-// date), so `new Date(thisYear, thisMonth, dueDay)` never spills into a
-// different month — no wraparound handling needed.
-export async function upcomingDues(days = 3) {
-  const today = ledgerDate();
-  const [year, month] = today.split("-").map(Number);
-  const missing = await query(`
-    SELECT t.id AS tenant_id, t.full_name, t.monthly_rent, t.rent_due_day, r.room_no, f.name AS floor_name
-    FROM tenants t JOIN rooms r ON r.id = t.room_id JOIN floors f ON f.id = r.floor_id
-    WHERE t.status = 'active' AND COALESCE(t.billing_type, 'monthly') = 'monthly'
-      AND t.joining_date <= ${lit(today)}
+// Look ahead across every billing month touched by the date window. A
+// recurring charge that already exists is tracked through Rent Collection.
+export async function upcomingDues(days = 3, today = ledgerDate()) {
+  const upcoming = await query(`
+    WITH periods AS (
+      SELECT period::date AS period
+      FROM generate_series(date_trunc('month', $1::date::timestamp),
+        date_trunc('month', ($1::date + $2::integer)::timestamp), interval '1 month') AS months(period)
+    ), dues AS (
+      SELECT t.id AS tenant_id, t.full_name, t.monthly_rent, r.room_no, f.name AS floor_name, p.period,
+        GREATEST(t.joining_date, p.period + (LEAST(GREATEST(t.rent_due_day, 1), 28) - 1)) AS due_date
+      FROM tenants t JOIN rooms r ON r.id = t.room_id JOIN floors f ON f.id = r.floor_id
+      JOIN periods p ON t.joining_date < p.period + interval '1 month'
+      WHERE t.status = 'active' AND COALESCE(t.billing_type, 'monthly') = 'monthly' AND t.monthly_rent > 0
+    )
+    SELECT tenant_id, full_name, monthly_rent, room_no, floor_name, due_date, due_date - $1::date AS days_until
+    FROM dues d
+    WHERE due_date BETWEEN $1::date AND $1::date + $2::integer
       AND NOT EXISTS (
-        SELECT 1 FROM rent_charges rc
-        WHERE rc.tenant_id = t.id AND rc.service_date IS NULL AND rc.charge_type = 'rent'
-          AND rc.carried_from_charge_id IS NULL
-          AND rc.period_year = ${year} AND rc.period_month = ${month}
+        SELECT 1 FROM rent_charges
+        WHERE tenant_id = d.tenant_id AND ${recurringMonthlyRentSql}
+          AND period_year = extract(year FROM d.period) AND period_month = extract(month FROM d.period)
       )
-    ORDER BY t.rent_due_day`);
-  const todayMidnight = Date.parse(today);
-  return missing
-    .map((t) => {
-      const dueDay = Number(t.rent_due_day) || 5;
-      const dueDate = new Date(Date.UTC(year, month - 1, Math.min(28, Math.max(1, dueDay))));
-      const daysUntil = Math.round((dueDate - todayMidnight) / 86400000);
-      return { ...t, due_date: dueDate.toISOString().slice(0, 10), days_until: daysUntil };
-    })
-    .filter((t) => t.days_until >= 0 && t.days_until <= days)
-    .sort((a, b) => a.days_until - b.days_until);
+    ORDER BY due_date, tenant_id`, [today, days]);
+  return upcoming.map((due) => ({ ...due, days_until: Number(due.days_until) }));
 }
 
 export async function tenantsOnNotice(period) {

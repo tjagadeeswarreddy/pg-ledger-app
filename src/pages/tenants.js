@@ -278,7 +278,7 @@ export async function tenantNewPage() {
       <fieldset class="tenant-form-section">
         <legend>Billing</legend>
         <div class="grid2 tenant-billing-fields">
-          <label class="field"><span>Monthly rent (₹)</span><input type="number" name="monthlyRent" id="rentInput" required></label>
+          <label class="field"><span>Monthly rent (₹)</span><input type="number" name="monthlyRent" id="rentInput" min="0" step="1" required></label>
           <label class="field"><span>Rent due day</span><input type="number" name="rentDueDay" min="1" max="28" value="5" aria-describedby="monthlyBillingHint" required></label>
           <label class="field"><span>Deposit due (₹)</span><input type="number" name="depositAmount" min="0" step="1" value="2000" aria-describedby="depositBillingHint"></label>
         </div>
@@ -377,7 +377,7 @@ export async function tenantEditPage(id) {
       </div>
       <div class="grid3">
         <label class="field"><span>Joining date</span><input type="date" name="joiningDate" required value="${t.joining_date}"></label>
-        <label class="field"><span>Monthly rent</span><input type="number" name="monthlyRent" id="rentInput" required value="${t.monthly_rent}"></label>
+        <label class="field"><span>Monthly rent</span><input type="number" name="monthlyRent" id="rentInput" min="0" step="1" required value="${t.monthly_rent}"></label>
         <label class="field"><span>${deposit ? "Deposit amount" : "Deposit paid"}</span><input type="number" name="depositAmount"
           ${deposit ? `min="${deposit.paid_amount}" step="1"` : ""} value="${t.deposit_amount}"></label>
       </div>
@@ -521,7 +521,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
       ${!isDeposit && !carriedAmount ? dialogIconButton(editId, "Edit amount", ICON.pencil) + actionDialog({
         id: editId, title: "Edit amount due", action: `${chargePath}/edit-amount`, submit: "Save",
         fields: `${redirectField}
-          <label class="field"><span>New amount due (₹)</span><input type="number" name="amount" value="${exp}" required></label>
+          <label class="field"><span>New amount due (₹)</span><input type="number" name="amount" min="${paid}" step="1" value="${exp}" required></label>
           <label class="field"><span>Reason</span><input name="reason" placeholder="e.g. prorated"></label>`,
       }) : ""}
       ${!carriedAmount || outstanding > 0 ? dialogIconButton(waiveId, "Waive this due", ICON.waive) + actionDialog({
@@ -581,7 +581,8 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
   const vacateDialog = t.status === "active" ? actionDialog({
     id: "tenant-vacate", title: "Vacate tenant", action: `${redirectTo}/vacate`, submit: "Confirm vacate", danger: true,
     fields: `
-      <label class="field"><span>Vacate date</span><input type="date" name="vacateDate" value="${today}" required></label>
+      <label class="field"><span>Vacate date</span><input type="date" name="vacateDate" value="${today}" max="${today}" required></label>
+      <p class="tenant-form-hint">Use Give notice to schedule a future checkout.</p>
       <label class="field"><span>Deposit refund amount (₹)</span><input type="number" name="refundAmount" min="0"
         ${deposit ? `max="${collectedDeposit}"` : ""} value="${collectedDeposit}"></label>
       ${refundAccountField}
@@ -595,7 +596,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
   const rentDialog = t.status === "active" && !daily ? actionDialog({
     id: "tenant-edit-rent", title: "Edit monthly rent", action: `${redirectTo}/edit-rent`, submit: "Save",
     fields: `
-      <label class="field"><span>New monthly rent (₹)</span><input type="number" name="monthlyRent" value="${t.monthly_rent}" required></label>
+      <label class="field"><span>New monthly rent (₹)</span><input type="number" name="monthlyRent" min="1" step="1" value="${t.monthly_rent}" required></label>
       <p class="tenant-form-hint">The new rate applies to future monthly charges.</p>`,
   }) : "";
   const refundDialog = t.status === "vacated" ? actionDialog({
