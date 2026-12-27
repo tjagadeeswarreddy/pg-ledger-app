@@ -2,7 +2,7 @@ import { money, pill, escapeHtml, icon, ICON, monthFilter } from "../render.js";
 import * as repo from "../repo.js";
 import { cashFlowWindowStart, reportMonth } from "../period.js";
 import { cashFlowChart } from "./cash-flow.js";
-import { chartSpendingFilter } from "../spending.js";
+import { spendingFilter } from "../spending.js";
 
 const incomeDayLabel = new Intl.DateTimeFormat("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 
@@ -58,7 +58,7 @@ export async function accountsPage({ month, chartMonth, accountId, spending, inv
   const requestedChart = reportMonth(chartMonth);
   const chartPeriod = chartMonth === requestedChart.month && period.start >= cashFlowWindowStart(requestedChart) &&
     period.start <= requestedChart.start ? requestedChart : period;
-  const selectedSpending = chartSpendingFilter(spending);
+  const selectedSpending = spendingFilter(spending);
   const [accounts, categories] = await Promise.all([
     repo.listAllAccounts(), selectedSpending === "investment" ? repo.listInvestmentCategories() : [],
   ]);

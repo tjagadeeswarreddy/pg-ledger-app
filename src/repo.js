@@ -1059,7 +1059,7 @@ export async function listExpenses({ accountId, period = reportMonth(), spending
   return query(`
     SELECT e.*, a.name AS account_name FROM expenses e JOIN accounts a ON a.id = e.account_id
     WHERE e.status = 'active' AND e.expense_date >= $1 AND e.expense_date < $2
-      AND ($3::text IS NULL OR e.spending_type = $3)
+      AND ($3::text IS NULL OR e.spending_type = $3 OR ($3 = 'investment' AND ${investmentExpenseSql}))
       ${acctFilter}
     ORDER BY e.expense_date DESC, e.id DESC`, [period.start, period.end, spendingFilter(spendingType)]);
 }
@@ -1067,8 +1067,10 @@ export async function listExpenses({ accountId, period = reportMonth(), spending
 export async function createExpense({ accountId, category, amount, expenseDate, floorId, note, requestId, spendingType = "pg", investmentCategory: categoryDetail }) {
   amount = positiveAmount(amount);
   validateRequestId(requestId);
-  if (!spendingFilter(spendingType)) throw new Error("Choose PG or Personal spending.");
-  const investmentDetail = spendingType === "personal" && isInvestmentCategory(category) ? cleanInvestmentCategory(categoryDetail) : null;
+  if (!spendingFilter(spendingType)) throw new Error("Choose a spending type.");
+  const storedType = spendingType === "investment" ? "personal" : spendingType;
+  const storedCategory = spendingType === "investment" ? investmentCategory : category;
+  const investmentDetail = storedType === "personal" && isInvestmentCategory(storedCategory) ? cleanInvestmentCategory(categoryDetail) : null;
   const result = await one(`
     WITH ins AS (
       INSERT INTO expenses(account_id, category, amount, expense_date, floor_id, note, request_id, spending_type, investment_category)
@@ -1078,7 +1080,7 @@ export async function createExpense({ accountId, category, amount, expenseDate, 
     )
     INSERT INTO account_transactions(account_id, txn_date, type, amount, source, source_id, note)
     SELECT account_id, expense_date, 'debit', amount, 'expense', id, category FROM ins
-    RETURNING source_id AS expense_id`, [accountId, category, amount, expenseDate, floorId || null, note, requestId || null, spendingType, investmentDetail]);
+    RETURNING source_id AS expense_id`, [accountId, storedCategory, amount, expenseDate, floorId || null, note, requestId || null, storedType, investmentDetail]);
   if (result) return Number(result.expense_id);
   if (requestId) {
     const existing = await one("SELECT id FROM expenses WHERE request_id = $1", [requestId]);
@@ -1089,13 +1091,19 @@ export async function createExpense({ accountId, category, amount, expenseDate, 
 
 export async function updateExpense(id, { category, amount, expenseDate, accountId, note, spendingType, investmentCategory: categoryDetail }) {
   amount = positiveAmount(amount);
-  if (spendingType != null && !spendingFilter(spendingType)) throw new Error("Choose PG or Personal spending.");
-  const investmentDetail = spendingType !== "pg" && isInvestmentCategory(category) ? cleanInvestmentCategory(categoryDetail) : null;
+  if (spendingType != null && !spendingFilter(spendingType)) throw new Error("Choose a spending type.");
+  const asInvestment = spendingType === "investment";
+  const storedType = asInvestment ? "personal" : spendingType;
+  const storedCategory = asInvestment ? investmentCategory : category;
+  const investmentDetail = storedType !== "pg" && isInvestmentCategory(storedCategory) ? cleanInvestmentCategory(categoryDetail) : null;
   const updated = await one(`
     WITH old AS (
       SELECT * FROM expenses WHERE id = $1 AND status = 'active' FOR UPDATE
     ), updated AS (
-      UPDATE expenses e SET category = $2, amount = $3, expense_date = $4,
+      UPDATE expenses e SET category = CASE
+          WHEN $10 AND old.spending_type = 'personal' AND lower(btrim(old.category)) = ${lit(investmentCategory.toLowerCase())}
+          THEN old.category ELSE $2::text END,
+        amount = $3, expense_date = $4,
         account_id = a.id, note = $6, spending_type = COALESCE($7, old.spending_type),
         investment_category = CASE
           WHEN COALESCE($7, old.spending_type) = 'personal' AND lower(btrim($2::text)) = ${lit(investmentCategory.toLowerCase())}
@@ -1117,7 +1125,8 @@ export async function updateExpense(id, { category, amount, expenseDate, account
       SELECT account_id, expense_date, 'debit', amount, 'expense', id, category
       FROM updated JOIN corrected USING (id)
     )
-    SELECT * FROM updated`, [id, category, amount, expenseDate, accountId, note, spendingType ?? null, investmentDetail, categoryDetail !== undefined]);
+    SELECT * FROM updated`, [id, storedCategory, amount, expenseDate, accountId, note, storedType ?? null,
+      investmentDetail, categoryDetail !== undefined, asInvestment]);
   if (!updated) throw new Error("The expense or selected account is no longer available.");
   return updated;
 }

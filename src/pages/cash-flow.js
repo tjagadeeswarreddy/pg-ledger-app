@@ -1,6 +1,6 @@
 import { escapeHtml, money } from "../render.js";
 import { reportMonth } from "../period.js";
-import { chartSpendingLabels } from "../spending.js";
+import { spendingLabels } from "../spending.js";
 
 const shortMonth = new Intl.DateTimeFormat("en-IN", { month: "short", timeZone: "UTC" });
 const compactMoney = new Intl.NumberFormat("en-IN", {
@@ -9,10 +9,10 @@ const compactMoney = new Intl.NumberFormat("en-IN", {
 
 const cashFlowSeries = [
   { key: "income", label: "Rent received", className: "cash-flow-income" },
-  { key: "pg", label: chartSpendingLabels.pg, className: "cash-flow-expense" },
-  { key: "personal", label: chartSpendingLabels.personal, className: "cash-flow-personal" },
+  { key: "pg", label: spendingLabels.pg, className: "cash-flow-expense" },
+  { key: "personal", label: spendingLabels.personal, className: "cash-flow-personal" },
 ];
-const investmentSeries = { key: "investment", label: chartSpendingLabels.investment, className: "cash-flow-investment" };
+const investmentSeries = { key: "investment", label: spendingLabels.investment, className: "cash-flow-investment" };
 
 function axisBound(amount) {
   if (!amount) return 0;
@@ -76,7 +76,7 @@ export function cashFlowChart({ rows, period, accounts, accountId, spending, inv
     const inactive = account.is_active !== "t" && account.is_active !== true;
     return `<option value="${account.id}"${String(account.id) === accountId ? " selected" : ""}>${escapeHtml(account.name)}${inactive ? " (inactive)" : ""}</option>`;
   }).join("");
-  const spendingOptions = Object.entries(chartSpendingLabels).map(([value, label]) =>
+  const spendingOptions = Object.entries(spendingLabels).map(([value, label]) =>
     `<option value="${value}"${value === spending ? " selected" : ""}>${label}</option>`
   ).join("");
   const investmentOptions = investmentCategories.map(({ value, label }) =>
