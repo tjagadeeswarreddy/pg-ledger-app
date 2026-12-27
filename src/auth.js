@@ -5,8 +5,12 @@ const SCRYPT_KEYLEN = 64;
 export const rememberedSessionSeconds = 30 * 24 * 60 * 60;
 const browserSessionSeconds = 12 * 60 * 60;
 
-export function canCreateUsers(user) {
+export function canManageUsers(user) {
   return user?.email === "jdthimma@gmail.com";
+}
+
+export function canManageUserSessions(user, userId) {
+  return canManageUsers(user) || Boolean(user && user.id === userId);
 }
 
 // ---------- Login rate-limiting ----------

@@ -1059,6 +1059,17 @@ async function login(page, { email, password } = LOGIN) {
       await login(managerPage, manager);
       await managerPage.goto(`${BASE}/users`);
       await checkCreateUserDenied(managerContext, managerPage);
+      const ownerSignOut = await signedInRow.locator("li", { hasText: "Current session" })
+        .locator('form[action$="/sign-out"]').getAttribute("action");
+      const ownerPath = ownerSignOut.split("/sessions/")[0];
+      const [removeOwner, signOutOwner] = await Promise.all([
+        managerContext.request.post(`${BASE}${ownerPath}/delete`, { maxRedirects: 0 }),
+        managerContext.request.post(`${BASE}${ownerSignOut}`, { headers: { Origin: BASE }, maxRedirects: 0 }),
+      ]);
+      check("A regular user cannot remove another account or sign out its sessions",
+        removeOwner.status() === 403 && signOutOwner.status() === 403 &&
+        await managerPage.locator(`form[action="${ownerSignOut}"]`).count() === 0 &&
+        await managerPage.locator(`form[action="${ownerPath}/delete"]`).count() === 0);
     } finally {
       await managerContext.close();
     }
