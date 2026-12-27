@@ -108,7 +108,7 @@ export async function login(email, password, remember = false, userAgent) {
   checkPasswordAttemptLimit(email);
   return tx(async (db) => {
     // Hold the user row until the session is issued so a concurrent password change can revoke it.
-    const user = await db.one("SELECT id, name, password_hash FROM users WHERE email = $1 FOR SHARE", [email]);
+    const user = await db.one("SELECT id, name, password_hash, must_change_password FROM users WHERE email = $1 FOR SHARE", [email]);
     checkPasswordAttemptLimit(email);
     if (!user || !verifyPassword(password, user.password_hash)) {
       recordFailedLogin(email);
@@ -121,7 +121,7 @@ export async function login(email, password, remember = false, userAgent) {
        VALUES ($1, $2, now() + make_interval(secs => $3), $4, now())`,
       [token, user.id, remember ? rememberedSessionSeconds : browserSessionSeconds, browserAndDevice(userAgent)]
     );
-    return { token, name: user.name };
+    return { token, name: user.name, mustChangePassword: user.must_change_password === "t" };
   });
 }
 
@@ -156,7 +156,8 @@ export async function changeUserPassword(user, targetId, { currentPassword, newP
       throw new PasswordError("Choose a password that differs from your current password.");
     }
 
-    await db.query("UPDATE users SET password_hash = $1 WHERE id = $2", [hashPassword(newPassword), targetId]);
+    await db.query("UPDATE users SET password_hash = $1, must_change_password = $3 WHERE id = $2",
+      [hashPassword(newPassword), targetId, user.id !== targetId]);
     await db.query("DELETE FROM sessions WHERE user_id = $1", [targetId]);
     return target.email;
   });
@@ -171,14 +172,14 @@ export async function logout(token) {
 export async function currentUser(token, userAgent) {
   if (!token) return null;
   const row = await one(
-    `SELECT u.id, u.name, u.email, s.session_id, s.device_label,
+    `SELECT u.id, u.name, u.email, u.must_change_password, s.session_id, s.device_label,
        (s.last_seen_at IS NULL OR s.last_seen_at < date_trunc('minute', now())) AS visit_due
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token = $1 AND s.expires_at > now()`, [token]
   );
   if (!row) return null;
 
-  const { device_label, visit_due, ...user } = row;
+  const { device_label, visit_due, must_change_password, ...user } = row;
   const deviceLabel = device_label ? null : browserAndDevice(userAgent);
   // The UI displays time to the minute, so requests within that minute can share one write.
   if (visit_due === "t" || deviceLabel) {
@@ -186,7 +187,7 @@ export async function currentUser(token, userAgent) {
                  device_label = COALESCE(device_label, $2)
                  WHERE token = $1 AND expires_at > now()`, [token, deviceLabel]);
   }
-  return user;
+  return { ...user, mustChangePassword: must_change_password === "t" };
 }
 
 export async function listActiveSessions(user) {
