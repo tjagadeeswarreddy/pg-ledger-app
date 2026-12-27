@@ -91,6 +91,7 @@ export const ICON = {
   history: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5l3.2 2"/>',
   chevron: '<path d="M6 9l6 6 6-6"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+  more: MORE_ICON,
 };
 
 export function icon(path, size = 15) {
@@ -581,8 +582,8 @@ export const BASE_CSS = `
     min-width:152px; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--surface);
     box-shadow:0 6px 16px rgba(20,24,19,.14); }
   .tenant-more-panel .btn { width:100%; justify-content:flex-start; white-space:nowrap; }
-  .tenant-balance-summary { display:flex; align-items:center; justify-content:space-between; gap:16px;
-    padding:16px 20px; margin-bottom:16px; }
+  .tenant-balance-summary { grid-area:balances; display:flex; align-items:center; justify-content:space-between;
+    gap:16px; padding:16px 20px; }
   .tenant-balance-values { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px 20px; margin:0; }
   .tenant-balance-values > div + div { padding-inline-start:20px; border-inline-start:1px solid var(--line); }
   .tenant-balance-values dt { color:var(--ink-soft); font-size:13px; font-weight:600; }
@@ -590,8 +591,10 @@ export const BASE_CSS = `
   .tenant-balance-summary > .btn { white-space:nowrap; min-height:42px; }
   .tenant-due-amount { color:var(--bad); }
   .tenant-zero-amount { color:var(--ink-soft); }
-  .tenant-profile-layout { display:grid; grid-template-columns:minmax(0, 1fr); gap:16px; align-items:start; }
-  .tenant-ledger { min-width:0; display:grid; gap:16px; }
+  .tenant-profile-layout { display:grid; grid-template-columns:minmax(0, 1fr); grid-template-areas:'balances' 'ledger' 'contact';
+    gap:16px; align-items:start; }
+  .tenant-contact { grid-area:contact; }
+  .tenant-ledger { grid-area:ledger; min-width:0; display:grid; gap:16px; }
   .tenant-profile-panel { min-width:0; padding:14px 16px; }
   .tenant-panel-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
   .tenant-panel-heading h2 { margin:0; }
@@ -614,9 +617,11 @@ export const BASE_CSS = `
   .tenant-create :focus-visible, .tenant-profile-header :focus-visible, .tenant-balance-summary :focus-visible,
   .tenant-profile-layout :focus-visible, .action-dialog :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   @media (min-width:1180px) {
-    .tenant-profile-layout { grid-template-columns:minmax(0, 1fr) minmax(220px, 26%); }
+    .tenant-profile-layout { grid-template-columns:minmax(0, 1fr) minmax(220px, 26%);
+      grid-template-areas:'balances balances' 'ledger contact'; }
   }
   @media (max-width:860px) {
+    .tenant-profile-layout { grid-template-areas:'contact' 'balances' 'ledger'; }
     .tenant-create .grid2 { gap:10px; }
     .tenant-create .tenant-room-fields { grid-template-columns:repeat(2, minmax(0, 1fr)); }
     .tenant-room-fields .field:first-child { grid-column:1 / -1; }
@@ -744,8 +749,67 @@ export const BASE_CSS = `
   .payment-reversal-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
   .compact-room-filter { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0 0 10px; font-size:12.5px; color:var(--ink-soft); }
   .phone-edit-form { display:flex; align-items:flex-end; flex-wrap:wrap; gap:8px; margin-top:8px; }
-  .property-capacity { display:flex; flex-wrap:wrap; gap:8px 18px; padding:12px 16px; margin-bottom:14px; }
-  .property-capacity span { color:var(--ink-soft); }
+  .property-capacity { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); padding:12px 0; margin:0 0 14px; }
+  .property-capacity > div { position:relative; min-width:0; padding:0 16px; }
+  .property-capacity > div + div { border-inline-start:1px solid var(--line); }
+  .property-capacity dt { color:var(--ink-soft); font-size:12px; font-weight:600; }
+  .property-capacity dd { margin:2px 0 0; font-size:24px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .property-capacity > :first-child dd { color:var(--accent); }
+  .vacancy-shortcut { display:inline-flex; align-items:center; gap:3px; color:var(--accent); text-decoration:none; }
+  .vacancy-shortcut svg { flex:none; transform:rotate(-90deg); }
+  .vacancy-shortcut::after { content:""; position:absolute; inset:0; }
+  .floors-results { margin:0 0 10px; color:var(--ink-soft); font-size:13px; }
+  .floor-section { padding:12px 16px; margin-bottom:12px; }
+  .floor-section-header { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .floor-section-header h2 { min-width:0; margin:0; }
+  .floor-toggle { display:flex; align-items:center; gap:7px; border:0; padding:5px 4px; min-height:40px;
+    background:transparent; color:var(--ink); font:inherit; text-align:left; cursor:pointer; overflow-wrap:anywhere; }
+  .floor-toggle > svg { flex:none; }
+  .floor-toggle[aria-expanded="false"] > svg { transform:rotate(-90deg); }
+  .floor-vacancy { display:block; color:var(--ink-soft); font-size:12px; font-weight:500; }
+  .floor-header-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:6px; margin-left:auto; }
+  .floor-header-actions .btn { min-height:34px; white-space:nowrap; }
+  .floor-actions-menu { position:relative; }
+  .floor-actions-menu summary { list-style:none; width:34px; height:34px; }
+  .floor-actions-menu summary::-webkit-details-marker { display:none; }
+  .floor-actions-panel { position:absolute; inset-inline-end:0; top:calc(100% + 5px); z-index:42; display:grid; gap:5px;
+    width:max-content; min-width:138px; padding:6px; border:1px solid var(--line); border-radius:8px;
+    background:var(--surface); box-shadow:0 6px 16px rgba(20,24,19,.14); text-align:left; }
+  .floor-actions-panel .btn { width:100%; justify-content:flex-start; min-height:38px; }
+  .floor-empty, .floor-dialog-note { margin:0; padding:10px 4px; color:var(--ink-soft); font-size:13px; }
+  .floor-empty.card { padding:16px; }
+  .room-table { margin-top:8px; table-layout:fixed; }
+  .room-table :is(th, td) { padding:7px 10px; }
+  .room-table th:nth-child(1) { width:22%; }
+  .room-table th:nth-child(2) { width:24%; }
+  .room-table th:nth-child(3) { width:21%; }
+  .room-table tbody tr:last-child td { border-bottom:0; }
+  .floor-room-link { display:inline-flex; align-items:center; gap:4px; min-height:30px; font-weight:700;
+    color:var(--accent); overflow-wrap:anywhere; text-underline-offset:3px; }
+  .floor-room-link svg { flex:none; transform:rotate(-90deg); }
+  .floor-room-meta { display:none; }
+  .floor-actions-heading { width:72px; }
+  .floor-room-actions { text-align:right; }
+  .floor-room-actions .floor-actions-menu { display:inline-block; vertical-align:middle; }
+  .floors-page :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  @media (max-width:700px) {
+    .property-capacity > div { padding-inline:10px; }
+    .property-capacity dd { font-size:21px; }
+    .floor-section { padding:8px 10px; }
+    .floor-header-actions .btn { min-height:40px; }
+    .floor-actions-menu summary { width:40px; height:40px; }
+    .room-table, .room-table tbody { display:block; }
+    .room-table thead, .room-table .floor-room-beds, .room-table .floor-room-rent { display:none; }
+    .room-table .floor-room-row { display:grid; grid-template-columns:minmax(0, 1fr) auto auto;
+      grid-template-areas:'room status actions' 'meta meta actions'; align-items:center; gap:0 5px;
+      padding:4px 2px 7px; border-top:1px solid var(--line); }
+    .room-table .floor-room-row td { min-width:0; padding:0; border:0; }
+    .floor-room-name { grid-area:room; }
+    .floor-room-status { grid-area:status; }
+    .floor-room-meta { display:block; grid-area:meta; color:var(--ink-soft); font-size:12px; }
+    .floor-room-actions { grid-area:actions; }
+    .floor-room-link { min-height:32px; }
+  }
   .field[hidden] { display:none; }
   h1 { font-size:21px; font-weight:700; margin:0; }
   h2 { font-size:15px; font-weight:600; margin:0 0 12px; }
@@ -878,15 +942,6 @@ export const BASE_CSS = `
     table.responsive .card-id { display:block; font-size:15.5px; }
     table.responsive .card-id-sub { display:block; }
     table.responsive td .barbg { flex:1; min-width:90px; margin-left:14px; }
-    table.responsive.room-table tbody tr:has(td.card-id-cell) {
-      display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding:8px 10px; gap:6px 12px;
-    }
-    table.responsive.room-table tbody tr:has(td.card-id-cell) td {
-      border:none; padding:2px 0; min-width:0; gap:4px; flex-wrap:wrap;
-    }
-    table.responsive.room-table .card-id-cell { grid-column:1 / -1; }
-    table.responsive.room-table td[data-label="Availability"]::before { content:none; }
-    table.responsive.room-table td:last-child { justify-content:flex-end; }
     /* Bigger tap targets once we're on a touch-sized viewport — 26px icon
        buttons are fine for a mouse pointer but tight for a fingertip. */
     .icon-btn { width:32px; height:32px; }
