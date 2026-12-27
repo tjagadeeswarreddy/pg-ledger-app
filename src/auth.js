@@ -1,9 +1,18 @@
 import crypto from "node:crypto";
-import { query, one, lit } from "./db.js";
+import { query, one, lit, tx } from "./db.js";
 
 const SCRYPT_KEYLEN = 64;
 export const rememberedSessionSeconds = 30 * 24 * 60 * 60;
 const browserSessionSeconds = 12 * 60 * 60;
+export const minimumPasswordLength = 15;
+export const maximumNewPasswordLength = 128;
+
+export class PasswordError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
 
 export function canManageUsers(user) {
   return user?.email === "jdthimma@gmail.com";
@@ -39,6 +48,13 @@ function loginLockStatus(email) {
     return { locked: true, retryAfterSeconds: Math.ceil((rec.lockedUntil - Date.now()) / 1000) };
   }
   return { locked: false };
+}
+
+function checkPasswordAttemptLimit(email) {
+  const lock = loginLockStatus(email);
+  if (!lock.locked) return;
+  const mins = Math.ceil(lock.retryAfterSeconds / 60);
+  throw new PasswordError(`Too many failed attempts. Try again in about ${mins} minute${mins === 1 ? "" : "s"}.`, 429);
 }
 
 function recordFailedLogin(email) {
@@ -89,24 +105,62 @@ function browserAndDevice(userAgent = "") {
 }
 
 export async function login(email, password, remember = false, userAgent) {
-  const lock = loginLockStatus(email);
-  if (lock.locked) {
-    const mins = Math.ceil(lock.retryAfterSeconds / 60);
-    throw new Error(`Too many failed attempts. Try again in about ${mins} minute${mins === 1 ? "" : "s"}.`);
+  checkPasswordAttemptLimit(email);
+  return tx(async (db) => {
+    // Hold the user row until the session is issued so a concurrent password change can revoke it.
+    const user = await db.one("SELECT id, name, password_hash FROM users WHERE email = $1 FOR SHARE", [email]);
+    checkPasswordAttemptLimit(email);
+    if (!user || !verifyPassword(password, user.password_hash)) {
+      recordFailedLogin(email);
+      return null;
+    }
+    clearFailedLogins(email);
+    const token = crypto.randomBytes(32).toString("hex");
+    await db.query(
+      `INSERT INTO sessions(token, user_id, expires_at, device_label, last_seen_at)
+       VALUES ($1, $2, now() + make_interval(secs => $3), $4, now())`,
+      [token, user.id, remember ? rememberedSessionSeconds : browserSessionSeconds, browserAndDevice(userAgent)]
+    );
+    return { token, name: user.name };
+  });
+}
+
+export async function changeUserPassword(user, targetId, { currentPassword, newPassword, confirmPassword }) {
+  if (!currentPassword) throw new PasswordError("Enter your current password.");
+  if (!newPassword || newPassword.length < minimumPasswordLength || newPassword.length > maximumNewPasswordLength) {
+    throw new PasswordError(`Choose a new password between ${minimumPasswordLength} and ${maximumNewPasswordLength} characters.`);
   }
-  const user = await one(`SELECT id, name, password_hash FROM users WHERE email = ${lit(email)}`);
-  if (!user || !verifyPassword(password, user.password_hash)) {
-    recordFailedLogin(email);
-    return null;
-  }
-  clearFailedLogins(email);
-  const token = crypto.randomBytes(32).toString("hex");
-  await query(
-    `INSERT INTO sessions(token, user_id, expires_at, device_label, last_seen_at)
-     VALUES ($1, $2, now() + make_interval(secs => $3), $4, now())`,
-    [token, user.id, remember ? rememberedSessionSeconds : browserSessionSeconds, browserAndDevice(userAgent)]
-  );
-  return { token, name: user.name };
+  if (newPassword !== confirmPassword) throw new PasswordError("The new passwords do not match.");
+
+  checkPasswordAttemptLimit(user.email);
+  const targetEmail = await tx(async (db) => {
+    const accounts = await db.query(`SELECT id, email, password_hash FROM users WHERE id IN ($1, $2)
+                                     ORDER BY id FOR NO KEY UPDATE`, [user.id, targetId]);
+    const requester = accounts.find(({ id }) => id === user.id);
+    const activeSession = requester && await db.one(`SELECT 1 FROM sessions
+      WHERE session_id = $1 AND user_id = $2 AND expires_at > now()`, [user.session_id, user.id]);
+    if (!activeSession) throw new PasswordError("Your session has ended. Sign in again.", 403);
+    if (user.id !== targetId && !canManageUsers(requester)) {
+      throw new PasswordError("Only the designated account can reset another user's password.", 403);
+    }
+    const target = accounts.find(({ id }) => id === targetId);
+    if (!target) throw new PasswordError("This login is no longer available.", 404);
+
+    checkPasswordAttemptLimit(requester.email);
+    if (!verifyPassword(currentPassword, requester.password_hash)) {
+      recordFailedLogin(requester.email);
+      throw new PasswordError("Your current password is incorrect.");
+    }
+    clearFailedLogins(requester.email);
+    if (user.id === targetId && newPassword === currentPassword) {
+      throw new PasswordError("Choose a password that differs from your current password.");
+    }
+
+    await db.query("UPDATE users SET password_hash = $1 WHERE id = $2", [hashPassword(newPassword), targetId]);
+    await db.query("DELETE FROM sessions WHERE user_id = $1", [targetId]);
+    return target.email;
+  });
+  clearFailedLogins(targetEmail);
 }
 
 export async function logout(token) {

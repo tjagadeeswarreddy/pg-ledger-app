@@ -1073,6 +1073,33 @@ async function login(page, { email, password } = LOGIN) {
         removeOwner.status() === 403 && signOutOwner.status() === 403 &&
         await managerPage.locator(`form[action="${ownerSignOut}"]`).count() === 0 &&
         await managerPage.locator(`form[action="${ownerPath}/delete"]`).count() === 0);
+
+      const resetDenied = await managerContext.request.post(`${BASE}${ownerPath}/password`, {
+        headers: { Origin: BASE }, maxRedirects: 0,
+      });
+      check("A regular user cannot reset someone else's password", resetDenied.status() === 403);
+
+      const changedPassword = "a synthetic changed manager password";
+      await managerPage.getByRole("link", { name: "Change password", exact: true }).click();
+      await managerPage.getByLabel("Your current password", { exact: true }).fill(manager.password);
+      await managerPage.getByLabel("New password", { exact: true }).fill(changedPassword);
+      await managerPage.getByLabel("Confirm new password", { exact: true }).fill(changedPassword);
+      await managerPage.getByRole("button", { name: "Change password", exact: true }).click();
+      await managerPage.waitForURL(`${BASE}/login?notice=password-changed`);
+      check("Changing your password signs out the current browser", !(await managerContext.cookies()).some(({ name }) => name === "pgl_session"));
+      await login(managerPage, { ...manager, password: changedPassword });
+
+      const resetPassword = "a synthetic reset manager password";
+      const managerRow = page.locator("table.responsive tbody tr", { hasText: manager.email });
+      await managerRow.getByRole("link", { name: "Reset password", exact: true }).click();
+      await page.getByLabel("Your current password", { exact: true }).fill(LOGIN.password);
+      await page.getByLabel("New password", { exact: true }).fill(resetPassword);
+      await page.getByLabel("Confirm new password", { exact: true }).fill(resetPassword);
+      await page.getByRole("button", { name: "Reset password", exact: true }).click();
+      await page.waitForURL(`${BASE}/users?notice=password-reset`);
+      await managerPage.goto(`${BASE}/users`);
+      check("An owner reset ends the affected user's session", managerPage.url() === `${BASE}/login`);
+      await login(managerPage, { ...manager, password: resetPassword });
     } finally {
       await managerContext.close();
     }
