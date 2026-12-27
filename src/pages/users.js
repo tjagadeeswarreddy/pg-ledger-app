@@ -1,5 +1,5 @@
 import { escapeHtml, icon, ICON, pill } from "../render.js";
-import { listActiveSessions } from "../auth.js";
+import { canCreateUsers, listActiveSessions } from "../auth.js";
 import * as repo from "../repo.js";
 
 const visitTime = new Intl.DateTimeFormat("en-IN", {
@@ -56,7 +56,7 @@ export async function usersPage(currentUser, openUserId) {
       <h1>Users</h1>
     </div>
 
-    <div class="card" style="padding:18px 20px;margin-bottom:18px;max-width:560px;">
+    ${canCreateUsers(currentUser) ? `<div class="card" style="padding:18px 20px;margin-bottom:18px;max-width:560px;">
       <h2>Add a login</h2>
       <form method="post" action="/users" style="display:flex;flex-direction:column;gap:14px;">
         <div class="grid2">
@@ -65,14 +65,11 @@ export async function usersPage(currentUser, openUserId) {
         </div>
         <label class="field"><span>Password</span><input type="password" name="password" minlength="15" autocomplete="new-password" required></label>
         <div style="font-size:12px;color:var(--ink-faint);">
-          Give this to whoever should have their own sign-in — a manager or a
-          family member helping run the place. There's no public sign-up
-          page anywhere in this app; a new login can only ever be created
-          from right here, by someone who's already signed in.
+          Create a separate login for someone who helps manage the property.
         </div>
         <div><button type="submit" class="btn primary">Add login</button></div>
       </form>
-    </div>
+    </div>` : ""}
 
     <div class="card" style="padding:6px 20px;">
       <table class="responsive">

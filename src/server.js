@@ -1,7 +1,7 @@
 import http from "node:http";
 import { URL } from "node:url";
 import { layout, loginPage } from "./render.js";
-import { login, logout, currentUser, parseCookies, hashPassword, rememberedSessionSeconds, revokeSession } from "./auth.js";
+import { login, logout, currentUser, parseCookies, hashPassword, rememberedSessionSeconds, revokeSession, canCreateUsers } from "./auth.js";
 import * as repo from "./repo.js";
 import { ledgerDate, reportMonth } from "./period.js";
 import { spendingFilter, expenseSpendingType } from "./spending.js";
@@ -153,7 +153,7 @@ const server = http.createServer(async (req, res) => {
       await logout(cookies[COOKIE_NAME]);
       return redirect(res, "/login", clearSessionCookie(req));
     }
-    // ---- Everything else requires a signed-in owner ----
+    // ---- Everything else requires a signed-in user ----
     if (!user) return redirect(res, "/login");
 
     if (path === "/" && req.method === "GET") return redirect(res, "/dashboard");
@@ -660,10 +660,6 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, updated ? "/complaints?notice=complaint-status-updated" : "/complaints?notice=complaint-unavailable");
     }
 
-    // Adding/removing owner or staff logins. Deliberately no public sign-up
-    // route anywhere in this app — every route here is already behind the
-    // "signed-in owner" gate above, so a new login can only ever be created
-    // by someone who already has one.
     if (path === "/users" && req.method === "GET") {
       const body = await usersPage(user, url.searchParams.get("sessions"));
       return sendHtml(res, 200, layout({ title: "Users", active: "/users", user, body, flash }));
@@ -681,6 +677,10 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, `/users?sessions=${userId}&notice=${revoked ? "session-signed-out" : "session-unavailable"}`);
     }
     if (path === "/users" && req.method === "POST") {
+      if (!canCreateUsers(user)) {
+        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+        return res.end("Only the designated account can add logins.");
+      }
       const form = await parseForm(req);
       try {
         if (String(form.password || "").length < 15) throw new Error("Password needs to be at least 15 characters.");

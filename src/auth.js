@@ -5,6 +5,10 @@ const SCRYPT_KEYLEN = 64;
 export const rememberedSessionSeconds = 30 * 24 * 60 * 60;
 const browserSessionSeconds = 12 * 60 * 60;
 
+export function canCreateUsers(user) {
+  return user?.email === "jdthimma@gmail.com";
+}
+
 // ---------- Login rate-limiting ----------
 // A single-owner app still shouldn't allow unlimited password guesses once
 // it's reachable from the internet (the Oracle Cloud move). This is
