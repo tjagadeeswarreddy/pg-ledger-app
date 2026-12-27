@@ -1,7 +1,10 @@
 import http from "node:http";
 import { URL } from "node:url";
 import { layout, loginPage } from "./render.js";
-import { login, logout, currentUser, parseCookies, hashPassword, rememberedSessionSeconds, revokeSession, canCreateUsers } from "./auth.js";
+import {
+  login, logout, currentUser, parseCookies, hashPassword, rememberedSessionSeconds, revokeSession,
+  canManageUsers, canManageUserSessions,
+} from "./auth.js";
 import * as repo from "./repo.js";
 import { ledgerDate, reportMonth } from "./period.js";
 import { spendingFilter, expenseSpendingType } from "./spending.js";
@@ -34,6 +37,11 @@ async function parseForm(req) {
 function sendHtml(res, status, html) {
   res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
   res.end(html);
+}
+
+function forbidden(res, message) {
+  res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+  res.end(message);
 }
 
 function redirect(res, location, cookie) {
@@ -667,20 +675,15 @@ const server = http.createServer(async (req, res) => {
     const revokeMatch = path.match(/^\/users\/(\d+)\/sessions\/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\/sign-out$/);
     if (revokeMatch && req.method === "POST") {
       const origin = `${isHttps(req) ? "https" : "http"}://${req.headers.host}`;
-      if (req.headers.origin !== origin) {
-        res.writeHead(403, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
-        return res.end("Open the Users page to sign out a session.");
-      }
+      if (req.headers.origin !== origin) return forbidden(res, "Open the Users page to sign out a session.");
       const [, userId, sessionId] = revokeMatch;
+      if (!canManageUserSessions(user, userId)) return forbidden(res, "Only the designated account can sign out another user's sessions.");
       const revoked = isDatabaseId(userId) && await revokeSession(userId, sessionId);
       if (revoked && sessionId === user.session_id) return redirect(res, "/login", clearSessionCookie(req));
       return redirect(res, `/users?sessions=${userId}&notice=${revoked ? "session-signed-out" : "session-unavailable"}`);
     }
     if (path === "/users" && req.method === "POST") {
-      if (!canCreateUsers(user)) {
-        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
-        return res.end("Only the designated account can add logins.");
-      }
+      if (!canManageUsers(user)) return forbidden(res, "Only the designated account can add logins.");
       const form = await parseForm(req);
       try {
         if (String(form.password || "").length < 15) throw new Error("Password needs to be at least 15 characters.");
@@ -693,6 +696,7 @@ const server = http.createServer(async (req, res) => {
     }
     const userDeleteMatch = path.match(/^\/users\/(\d+)\/delete$/);
     if (userDeleteMatch && req.method === "POST") {
+      if (!canManageUsers(user)) return forbidden(res, "Only the designated account can remove logins.");
       try {
         await repo.deleteUser(userDeleteMatch[1], user.id);
         return redirect(res, "/users");
