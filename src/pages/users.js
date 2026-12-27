@@ -1,16 +1,52 @@
-import { escapeHtml, icon, ICON } from "../render.js";
+import { escapeHtml, icon, ICON, pill } from "../render.js";
+import { listActiveSessions } from "../auth.js";
 import * as repo from "../repo.js";
 
-export async function usersPage(currentUserId) {
-  const users = await repo.listUsers();
+const visitTime = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short",
+});
+
+function sessionList(userId, sessions, currentSessionId, open) {
+  if (!sessions.length) return `<span class="session-visit">0 active sessions</span>`;
+
+  const rows = sessions.map((session) => {
+    const visit = session.last_seen_epoch ? new Date(Number(session.last_seen_epoch) * 1000) : null;
+    const isCurrent = session.session_id === currentSessionId;
+    return `<li>
+      <div>
+        <strong>${escapeHtml(session.device_label || "Unknown browser and device")}</strong>
+        ${isCurrent ? pill("Current session", "good") : ""}
+        <span class="session-visit">Last visit ${visit ? `<time datetime="${visit.toISOString()}">${escapeHtml(visitTime.format(visit))} IST</time>` : "unknown"}</span>
+      </div>
+      <form method="post" action="/users/${userId}/sessions/${session.session_id}/sign-out"
+        onsubmit="return confirm('${isCurrent ? "Sign out of this browser?" : "Sign out this session?"}');">
+        <button type="submit" class="btn small">Sign out</button>
+      </form>
+    </li>`;
+  }).join("");
+
+  return `<details class="user-sessions"${open ? " open" : ""}>
+    <summary>Active sessions (${sessions.length})</summary>
+    <ul role="list">${rows}</ul>
+  </details>`;
+}
+
+export async function usersPage(currentUser, openUserId) {
+  const [users, sessions] = await Promise.all([repo.listUsers(), listActiveSessions(currentUser.session_id)]);
+  const sessionsByUser = new Map();
+  for (const session of sessions) {
+    if (!sessionsByUser.has(session.user_id)) sessionsByUser.set(session.user_id, []);
+    sessionsByUser.get(session.user_id).push(session);
+  }
 
   const rows = users.map((u) => `
     <tr>
       <td data-label="Name">${escapeHtml(u.name)}</td>
-      <td data-label="Email">${escapeHtml(u.email)}</td>
+      <td data-label="Email" class="user-email">${escapeHtml(u.email)}</td>
       <td data-label="Added">${String(u.created_at).slice(0, 10)}</td>
-      <td data-label="">${Number(u.id) === Number(currentUserId) ? `<span class="lbl">(you)</span>` : `
-        <form method="post" action="/users/${u.id}/delete" onsubmit="return confirm('Remove this login? ${escapeHtml(u.name)} (${escapeHtml(u.email)}) will no longer be able to sign in.');" style="display:inline;">
+      <td data-label="" class="user-session-cell">${sessionList(u.id, sessionsByUser.get(u.id) || [], currentUser.session_id, u.id === openUserId)}</td>
+      <td data-label="">${u.id === currentUser.id ? `<span class="lbl">(you)</span>` : `
+        <form method="post" action="/users/${u.id}/delete" onsubmit="return confirm('Remove this login? This user will no longer be able to sign in.');" style="display:inline;">
           <button type="submit" class="icon-btn bad" title="Remove login">${icon(ICON.x, 13)}</button>
         </form>`}</td>
     </tr>`).join("");
@@ -40,8 +76,8 @@ export async function usersPage(currentUserId) {
 
     <div class="card" style="padding:6px 20px;">
       <table class="responsive">
-        <thead><tr><th>Name</th><th>Email</th><th>Added</th><th></th></tr></thead>
-        <tbody>${rows || `<tr><td colspan="4" style="color:var(--ink-faint);padding:14px 0;">No logins found.</td></tr>`}</tbody>
+        <thead><tr><th>Name</th><th>Email</th><th>Added</th><th>Sessions</th><th></th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="5" style="color:var(--ink-faint);padding:14px 0;">No logins found.</td></tr>`}</tbody>
       </table>
     </div>
   `;

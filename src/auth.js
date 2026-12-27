@@ -63,7 +63,24 @@ export function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(check, expected);
 }
 
-export async function login(email, password, remember = false) {
+function browserAndDevice(userAgent = "") {
+  const browsers = [
+    [/Edg(?:e|A|iOS)?\//, "Edge"], [/OPR\/|Opera\/|OPiOS\//, "Opera"],
+    [/SamsungBrowser\//, "Samsung Internet"], [/Firefox\/|FxiOS\//, "Firefox"],
+    [/Chrome\/|CriOS\//, "Chrome"], [/Version\/.*Safari\//, "Safari"],
+  ];
+  const devices = [
+    [/iPhone/, "iPhone"], [/iPad|Macintosh.*Mobile\//, "iPad"], [/iPod/, "iPod"],
+    [/Android/, "Android"], [/CrOS/, "ChromeOS"], [/Windows/, "Windows"],
+    [/Macintosh/, "Mac"], [/Linux/, "Linux"],
+  ];
+  const browser = browsers.find(([pattern]) => pattern.test(userAgent))?.[1];
+  const device = devices.find(([pattern]) => pattern.test(userAgent))?.[1];
+  if (!browser && !device) return null;
+  return `${browser || "Unknown browser"} on ${device || "unknown device"}`;
+}
+
+export async function login(email, password, remember = false, userAgent) {
   const lock = loginLockStatus(email);
   if (lock.locked) {
     const mins = Math.ceil(lock.retryAfterSeconds / 60);
@@ -77,8 +94,9 @@ export async function login(email, password, remember = false) {
   clearFailedLogins(email);
   const token = crypto.randomBytes(32).toString("hex");
   await query(
-    "INSERT INTO sessions(token, user_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))",
-    [token, user.id, remember ? rememberedSessionSeconds : browserSessionSeconds]
+    `INSERT INTO sessions(token, user_id, expires_at, device_label, last_seen_at)
+     VALUES ($1, $2, now() + make_interval(secs => $3), $4, now())`,
+    [token, user.id, remember ? rememberedSessionSeconds : browserSessionSeconds, browserAndDevice(userAgent)]
   );
   return { token, name: user.name };
 }
@@ -88,13 +106,36 @@ export async function logout(token) {
   await query(`DELETE FROM sessions WHERE token = ${lit(token)}`);
 }
 
-export async function currentUser(token) {
+export async function currentUser(token, userAgent) {
   if (!token) return null;
   const row = await one(
-    `SELECT u.id, u.name, u.email FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token = ${lit(token)} AND s.expires_at > now()`
+    `SELECT u.id, u.name, u.email, s.session_id, s.device_label,
+       (s.last_seen_at IS NULL OR s.last_seen_at < date_trunc('minute', now())) AS visit_due
+     FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token = $1 AND s.expires_at > now()`, [token]
   );
-  return row;
+  if (!row) return null;
+
+  const { device_label, visit_due, ...user } = row;
+  const deviceLabel = device_label ? null : browserAndDevice(userAgent);
+  // The UI displays time to the minute, so requests within that minute can share one write.
+  if (visit_due === "t" || deviceLabel) {
+    await query(`UPDATE sessions SET last_seen_at = GREATEST(last_seen_at, now()),
+                 device_label = COALESCE(device_label, $2)
+                 WHERE token = $1 AND expires_at > now()`, [token, deviceLabel]);
+  }
+  return user;
+}
+
+export async function listActiveSessions(currentSessionId) {
+  return query(`SELECT session_id, user_id, device_label, extract(epoch FROM last_seen_at) AS last_seen_epoch
+                FROM sessions WHERE expires_at > now()
+                ORDER BY (session_id = $1) DESC, last_seen_at DESC NULLS LAST, expires_at DESC`, [currentSessionId]);
+}
+
+export async function revokeSession(userId, sessionId) {
+  return one(`DELETE FROM sessions WHERE user_id = $1 AND session_id = $2 AND expires_at > now()
+              RETURNING session_id`, [userId, sessionId]);
 }
 
 export function parseCookies(req) {

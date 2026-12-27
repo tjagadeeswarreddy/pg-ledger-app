@@ -195,9 +195,8 @@ async function login(page) {
   await page.fill('input[name="phone"]', "9999900002");
   await page.locator('button:has-text("Add tenant")').click();
   await page.waitForLoadState("networkidle");
-  // Vacate is now a popover (it also captures the deposit refund), not an
-  // instant-submit button — open it and hit its own Confirm icon.
-  await page.locator('.ie-view label[for="vacate-toggle"]').click();
+  await page.locator('.tenant-more summary').click();
+  await page.getByRole("button", { name: "Vacate", exact: true }).click();
   await page.locator('form[action$="/vacate"] button[title="Confirm vacate"]').click();
   await page.waitForLoadState("networkidle");
 
@@ -295,14 +294,15 @@ async function login(page) {
   check("Add Tenant defaults the deposit to ₹2,000", await depositInput.inputValue() === "2000");
   await depositInput.fill("2750");
   const g02Value = await page.locator("#roomSel option", { hasText: "G02" }).getAttribute("value");
-  const g01Value = await page.locator("#roomSel option", { hasText: "G01" }).getAttribute("value");
-  await page.selectOption("#roomSel", g01Value);
+  const otherRoomValue = await page.locator("#roomSel option", { hasText: /· 101 ·/ }).getAttribute("value");
+  await page.selectOption("#roomSel", otherRoomValue);
   await page.selectOption("#roomSel", g02Value);
   check("Selecting a different room on Add Tenant preserves an entered deposit", await depositInput.inputValue() === "2750");
   await page.waitForTimeout(200);
   await page.selectOption("#bedSel", "3");
   await page.fill('input[name="fullName"]', "Test Tenant E2E");
   await page.fill('input[name="phone"]', "9999900000");
+  await page.locator(".tenant-create-extra summary").click();
   await page.fill('input[name="occupation"]', "QA Engineer");
   await page.fill('input[name="idProofNumber"]', "TEST1234E2E");
   await page.fill('input[name="emergencyName"]', "Emergency Contact");
@@ -322,7 +322,7 @@ async function login(page) {
   check("The new tenant has a separate deposit due for ₹2,750", await depositChargeRow.locator('td[data-label="Outstanding"]').innerText() === "₹2,750");
   await page.goto(`${afterAddUrl}/edit`);
   const editDepositInput = page.getByLabel("Deposit amount");
-  await page.selectOption("#roomSel", g01Value);
+  await page.selectOption("#roomSel", otherRoomValue);
   check("Selecting a ₹6,500 room on Edit Tenant preserves the deposit", await editDepositInput.inputValue() === "2750");
   await page.selectOption("#roomSel", g02Value);
   await page.selectOption("#bedSel", "3");
@@ -345,8 +345,8 @@ async function login(page) {
   check("Searching for the full phone number still finds the tenant",
     await page.locator('.tenant-table-wrap .card-id', { hasText: "Test Tenant E2E" }).count() === 1);
   await page.goto(afterAddUrl);
-  await depositChargeRow.locator('label[title="Record a payment"]').click();
-  const depositPayment = depositChargeRow.locator('form[action$="/pay"]');
+  await depositChargeRow.getByRole("button", { name: "Record a payment" }).click();
+  const depositPayment = page.locator("#tenant-record-payment form");
   await depositPayment.locator('select[name="accountId"]').selectOption({ label: "Cash" });
   await depositPayment.locator('button[title="Save payment"]').click();
   check("Collecting the deposit clears only the deposit balance", await depositChargeRow.locator('td[data-label="Outstanding"]').innerText() === "₹0");
@@ -354,7 +354,7 @@ async function login(page) {
   // 6b2. Quick inline edit of Monthly rent from the Details card (a lighter-weight
   // sibling to the full Edit Tenant form) — only future auto-generated charges
   // should ever pick this up, never anything already billed.
-  await detailsCard.locator('label[title="Edit monthly rent"]').click();
+  await detailsCard.getByRole("button", { name: "Edit monthly rent" }).click();
   await detailsCard.locator('form[action$="/edit-rent"] input[name="monthlyRent"]').fill("8888");
   await detailsCard.locator('form[action$="/edit-rent"] button[title="Save"]').click();
   await page.waitForLoadState("networkidle");
@@ -372,10 +372,8 @@ async function login(page) {
   check("Add due (from the tenant page) creates a new rent charge row for that month", await dueRow.count() === 1);
   check("A newly added rent charge shows its date-based status", (await dueRow.innerText()).includes(today < "2027-03-05" ? "Not due" : today === "2027-03-05" ? "Due" : "Overdue"));
 
-  // Both the Edit-amount and Waive popovers live in the same row's DOM (just
-  // hidden by the checkbox hack until opened), and both happen to have a
-  // name="reason" input — scope by the form's action, not just .ie-form.popover.
-  await dueRow.locator('label[title="Edit amount"]').click();
+  // Edit and Waive each have a dialog for the selected due.
+  await dueRow.getByRole("button", { name: "Edit amount" }).click();
   await dueRow.locator('form[action$="/edit-amount"] input[name="amount"]').fill("12345");
   await dueRow.locator('form[action$="/edit-amount"] input[name="reason"]').fill("E2E test: manual correction");
   await dueRow.locator('form[action$="/edit-amount"] button[title="Save"]').click();
@@ -386,10 +384,10 @@ async function login(page) {
   // Record a payment against this due, directly from the tenant page (not
   // just Rent Collection) — a partial payment should flip the row to
   // Partial and drop Outstanding by the paid amount.
-  await editedDueRow.locator('label[title="Record a payment"]').click();
-  await editedDueRow.locator('form[action$="/pay"] input[name="amount"]').fill("5000");
-  await editedDueRow.locator('form[action$="/pay"] select[name="mode"]').selectOption("cash");
-  await editedDueRow.locator('form[action$="/pay"] button[title="Save payment"]').click();
+  await editedDueRow.getByRole("button", { name: "Record a payment" }).press("Enter");
+  await page.locator('#tenant-record-payment form input[name="amount"]').fill("5000");
+  await page.locator('#tenant-record-payment form select[name="mode"]').selectOption("cash");
+  await page.locator('#tenant-record-payment form button[title="Save payment"]').click();
   await page.waitForLoadState("networkidle");
   const paidDueRow = page.locator('.card table tbody tr', { hasText: "2027-03" });
   const paidDueRowText = await paidDueRow.innerText();
@@ -397,13 +395,13 @@ async function login(page) {
   const paymentsCard = page.locator('.card', { has: page.locator('h2', { hasText: "Payments" }) });
   check("The payment recorded from the due row appears in the tenant's Payments list", (await paymentsCard.innerText()).includes("5,000"));
 
-  await paidDueRow.locator('label[title="Waive this due"]').click();
+  await paidDueRow.getByRole("button", { name: "Waive this due" }).click();
   await paidDueRow.locator('form[action$="/waive"] input[name="reason"]').fill("E2E test: waived");
   await paidDueRow.locator('form[action$="/waive"] button[title="Confirm waive"]').click();
   await page.waitForLoadState("networkidle");
   const waivedDueRow = page.locator('.card table tbody tr', { hasText: "2027-03" });
   check("Waiving a due from the tenant page marks it Waived", (await waivedDueRow.innerText()).includes("Waived"));
-  check("A waived due offers Reinstate instead of Edit/Waive", await waivedDueRow.locator('button[title="Reinstate this due"]').count() === 1 && await waivedDueRow.locator('label[title="Edit amount"]').count() === 0);
+  check("A waived due offers Reinstate instead of Edit/Waive", await waivedDueRow.locator('button[title="Reinstate this due"]').count() === 1 && await waivedDueRow.locator('button[title="Edit amount"]').count() === 0);
 
   await waivedDueRow.locator('button[title="Reinstate this due"]').click();
   await page.waitForLoadState("networkidle");
@@ -411,14 +409,12 @@ async function login(page) {
   // Partial, not Overdue — the ₹5,000 payment recorded earlier against this
   // due is still there (waiving/reinstating a charge never touches its
   // payments), so its real status is back to reflecting that.
-  check("Reinstating a due from the tenant page brings back its real Paid/Due/Overdue status", (await reinstatedDueRow.innerText()).includes("Partial") && await reinstatedDueRow.locator('label[title="Edit amount"]').count() === 1);
+  check("Reinstating a due from the tenant page brings back its real Paid/Due/Overdue status", (await reinstatedDueRow.innerText()).includes("Partial") && await reinstatedDueRow.locator('button[title="Edit amount"]').count() === 1);
 
-  // 6b. Duplicate bed should fail (bed 3 in room G02 now occupied)
+  // 6d. G02 has no vacancies after bed 3 was assigned.
   await page.goto(`${BASE}/tenants/new`);
-  await page.selectOption("#roomSel", g02Value);
-  await page.waitForTimeout(200);
-  const bed3Disabled = await page.locator("#bedSel option[value='3']").getAttribute("disabled");
-  check("Occupied bed shown disabled in Add Tenant form", bed3Disabled !== null);
+  const fullRoomOption = page.locator(`#roomSel option[value="${g02Value}"]`);
+  check("A full room is disabled in Add Tenant", await fullRoomOption.isDisabled() && (await fullRoomOption.textContent()).includes("Full"));
 
   // 7. Rent Collection page — icon-based row actions
   await page.goto(rentUrl);
@@ -614,16 +610,14 @@ async function login(page) {
   await page.waitForLoadState("networkidle");
   check("Voiding one payment on the history page (icon popover) shows a Voided pill", (await page.content()).includes("Voided"));
 
-  // 14b. Void the same tenant's remaining active payment from their Tenant Profile
-  // page instead — the second place voidPaymentCell is used, confirming both call
-  // sites share one consistent icon-based interaction (not a copy that drifted).
+  // 14b. Void the same tenant's remaining active payment from their Tenant Profile.
   await page.goto(`${BASE}${tenantProfileHref}`);
   await page.waitForLoadState("networkidle");
-  const profileVoidRow = page.locator("table.responsive tbody tr", { has: page.locator('label[title="Void this payment"]') }).first();
+  const profileVoidRow = page.locator("table.responsive tbody tr", { has: page.locator('button[title="Void this payment"]') }).first();
   const hasProfileVoidRow = (await profileVoidRow.count()) > 0;
   check("Tenant profile shows the remaining active payment with a Void icon", hasProfileVoidRow);
   if (hasProfileVoidRow) {
-    await profileVoidRow.locator('label[title="Void this payment"]').click();
+    await profileVoidRow.getByRole("button", { name: "Void this payment" }).click();
     await shot(page, "16b-tenant-profile-void-popover.png");
     await profileVoidRow.locator('form[action$="/void"] input[name="reason"]').fill("E2E test: voided from tenant profile");
     await profileVoidRow.locator('form[action$="/void"] button[title="Confirm void"]').click();
@@ -890,7 +884,8 @@ async function login(page) {
     // 18a. Give notice — this must NOT remove the tenant from the Active tab
     // (they're still fully active, just flagged) and must show the expected
     // vacate date on the profile.
-    await page.locator('.ie-view label[for="notice-toggle"]').click();
+    await page.locator('.tenant-more summary').click();
+    await page.getByRole("button", { name: "Give notice", exact: true }).click();
     await page.locator('form[action$="/give-notice"] input[name="expectedVacateDate"]').fill(today);
     await page.locator('form[action$="/give-notice"] button[title="Save"]').click();
     await page.waitForLoadState("networkidle");
@@ -912,13 +907,15 @@ async function login(page) {
     await page.goto(testTenantProfileUrl);
     await page.waitForLoadState("networkidle");
     page.once("dialog", (d) => d.accept());
-    await page.click('button:has-text("Cancel notice")');
+    await page.locator('.tenant-more summary').click();
+    await page.getByRole("button", { name: "Cancel notice", exact: true }).click();
     await page.waitForLoadState("networkidle");
     const afterCancelText = await page.content();
-    check("Cancelling notice removes the Notice pill and restores the Give notice button", !afterCancelText.includes(">Notice<") && (await page.locator('.ie-view label[for="notice-toggle"]').count()) === 1);
+    check("Cancelling notice removes the Notice pill and restores the Give notice button", !afterCancelText.includes(">Notice<") && (await page.locator('button[data-dialog="tenant-notice"]').count()) === 1);
 
     // 18c. Vacate and enter a refund amount different from the deposit.
-    await page.locator('.ie-view label[for="vacate-toggle"]').click();
+    await page.locator('.tenant-more summary').click();
+    await page.getByRole("button", { name: "Vacate", exact: true }).click();
     await page.locator('form[action$="/vacate"] input[name="refundAmount"]').fill("2500");
     await page.locator('form[action$="/vacate"] select[name="refundAccountId"]').selectOption({ label: "Cash" });
     await page.locator('form[action$="/vacate"] button[title="Confirm vacate"]').click();
@@ -1022,6 +1019,32 @@ async function login(page) {
   // lower-cased innerText rather than the literal mixed-case string.
   const ownerRow = page.locator("table.responsive tbody tr", { hasText: "owner@pgledger.local" });
   check("The currently signed-in user's own row has no delete icon", await ownerRow.locator('button[title="Remove login"]').count() === 0 && (await ownerRow.innerText()).toLowerCase().includes("(you)"));
+
+  const otherCtx = await browser.newContext({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:130.0) Gecko/20100101 Firefox/130.0" });
+  try {
+    const otherPage = await otherCtx.newPage();
+    await login(otherPage);
+    await page.reload();
+    const activeSessions = ownerRow.locator(".user-sessions");
+    const summary = activeSessions.locator("summary");
+    const sessionRows = activeSessions.locator("li");
+    await summary.click();
+    const countBefore = await sessionRows.count();
+    const otherSession = sessionRows.filter({ hasText: "Firefox on Windows" }).first();
+    check("Users: current session and other browser are listed with IST visit times",
+      countBefore >= 2 && (await summary.innerText()) === `Active sessions (${countBefore})` &&
+      await activeSessions.getByText("Current session", { exact: true }).isVisible() &&
+      await otherSession.isVisible() && (await otherSession.locator("time").innerText()).endsWith(" IST"));
+    page.once("dialog", (d) => d.accept());
+    await otherSession.getByRole("button", { name: "Sign out" }).click();
+    await page.waitForURL(/notice=session-signed-out/);
+    await otherPage.goto(`${BASE}/users`);
+    check("Users: signing out one session leaves the current session active", otherPage.url() === `${BASE}/login` &&
+      (await summary.innerText()) === `Active sessions (${countBefore - 1})` &&
+      await activeSessions.getByText("Current session", { exact: true }).isVisible());
+  } finally {
+    await otherCtx.close();
+  }
 
   const managerRow = page.locator("table.responsive tbody tr", { hasText: "e2e-manager@pgledger.local" });
   page.once("dialog", (d) => d.accept());
@@ -1179,12 +1202,12 @@ async function login(page) {
   await mpage.waitForLoadState("networkidle");
   await shot(mpage, "30-mobile-tenant-profile.png");
   check("Mobile: tenant profile has no horizontal overflow", await noHOverflow(mpage));
-  const mVoidRow = mpage.locator("table.responsive tbody tr", { has: mpage.locator('label[title="Void this payment"]') }).first();
+  const mVoidRow = mpage.locator("table.responsive tbody tr", { has: mpage.locator('button[title="Void this payment"]') }).first();
   if (await mVoidRow.count() > 0) {
-    await mVoidRow.locator('label[title="Void this payment"]').click();
+    await mVoidRow.getByRole("button", { name: "Void this payment" }).click();
     await shot(mpage, "31-mobile-void-popover.png");
-    check("Mobile: Void popover opens in place without overflow", await mVoidRow.locator('form[action$="/void"] input[name="reason"]').isVisible() && await noHOverflow(mpage));
-    await mVoidRow.locator('form[action$="/void"] label[title="Cancel"]').first().click();
+    check("Mobile: Void dialog opens without overflow", await mVoidRow.locator('form[action$="/void"] input[name="reason"]').isVisible() && await noHOverflow(mpage));
+    await mVoidRow.getByRole("button", { name: "Cancel", exact: true }).click();
   }
 
   // Accounts + account detail
@@ -1256,8 +1279,11 @@ async function login(page) {
 
   await mpage.goto(`${BASE}/users`);
   await mpage.waitForLoadState("networkidle");
+  const mobileSessions = mpage.locator(".user-sessions").first();
+  await mobileSessions.locator("summary").click();
   await shot(mpage, "43-mobile-users.png");
-  check("Mobile: Users page has no horizontal overflow", await noHOverflow(mpage));
+  check("Mobile: expanded active sessions fit on the Users page", await noHOverflow(mpage) &&
+    await mobileSessions.getByText("Current session", { exact: true }).isVisible());
 
   await mctx.close();
   await browser.close();

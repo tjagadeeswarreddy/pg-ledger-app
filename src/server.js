@@ -1,7 +1,7 @@
 import http from "node:http";
 import { URL } from "node:url";
 import { layout, loginPage } from "./render.js";
-import { login, logout, currentUser, parseCookies, hashPassword, rememberedSessionSeconds } from "./auth.js";
+import { login, logout, currentUser, parseCookies, hashPassword, rememberedSessionSeconds, revokeSession } from "./auth.js";
 import * as repo from "./repo.js";
 import { ledgerDate, reportMonth } from "./period.js";
 import { spendingFilter, expenseSpendingType } from "./spending.js";
@@ -57,6 +57,8 @@ const formNotices = {
   "complaint-saved": { kind: "good", text: "Complaint saved." },
   "complaint-status-updated": { kind: "good", text: "Complaint status updated." },
   "complaint-unavailable": { kind: "bad", text: "This complaint could not be found." },
+  "session-signed-out": { kind: "good", text: "Session signed out." },
+  "session-unavailable": { kind: "bad", text: "This session has expired or is no longer available." },
 };
 
 function isDatabaseId(value) {
@@ -127,7 +129,7 @@ const server = http.createServer(async (req, res) => {
     const notice = url.searchParams.get("notice");
     const flash = Object.hasOwn(formNotices, notice) ? formNotices[notice] : undefined;
     const cookies = parseCookies(req);
-    const user = await currentUser(cookies[COOKIE_NAME]);
+    const user = await currentUser(cookies[COOKIE_NAME], req.headers["user-agent"]);
 
     // ---- Public route ----
     if (path === "/login" && req.method === "GET") {
@@ -138,7 +140,7 @@ const server = http.createServer(async (req, res) => {
       const form = await parseForm(req);
       try {
         const remember = form.remember === "on";
-        const result = await login(form.email || "", form.password || "", remember);
+        const result = await login(form.email || "", form.password || "", remember, req.headers["user-agent"]);
         if (!result) return sendHtml(res, 401, loginPage({ error: "Incorrect email or password." }));
         return redirect(res, "/dashboard", setSessionCookie(result.token, req, remember));
       } catch (e) {
@@ -659,8 +661,20 @@ const server = http.createServer(async (req, res) => {
     // "signed-in owner" gate above, so a new login can only ever be created
     // by someone who already has one.
     if (path === "/users" && req.method === "GET") {
-      const body = await usersPage(user.id);
-      return sendHtml(res, 200, layout({ title: "Users", active: "/users", user, body }));
+      const body = await usersPage(user, url.searchParams.get("sessions"));
+      return sendHtml(res, 200, layout({ title: "Users", active: "/users", user, body, flash }));
+    }
+    const revokeMatch = path.match(/^\/users\/(\d+)\/sessions\/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\/sign-out$/);
+    if (revokeMatch && req.method === "POST") {
+      const origin = `${isHttps(req) ? "https" : "http"}://${req.headers.host}`;
+      if (req.headers.origin !== origin) {
+        res.writeHead(403, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
+        return res.end("Open the Users page to sign out a session.");
+      }
+      const [, userId, sessionId] = revokeMatch;
+      const revoked = isDatabaseId(userId) && await revokeSession(userId, sessionId);
+      if (revoked && sessionId === user.session_id) return redirect(res, "/login", clearSessionCookie(req));
+      return redirect(res, `/users?sessions=${userId}&notice=${revoked ? "session-signed-out" : "session-unavailable"}`);
     }
     if (path === "/users" && req.method === "POST") {
       const form = await parseForm(req);
@@ -669,7 +683,7 @@ const server = http.createServer(async (req, res) => {
         await repo.createUser({ name: form.name, email: form.email, passwordHash: hashPassword(form.password) });
         return redirect(res, "/users");
       } catch (e) {
-        const body = await usersPage(user.id);
+        const body = await usersPage(user);
         return sendHtml(res, 200, layout({ title: "Users", active: "/users", user, body, flash: { kind: "bad", text: e.message } }));
       }
     }
@@ -679,7 +693,7 @@ const server = http.createServer(async (req, res) => {
         await repo.deleteUser(userDeleteMatch[1], user.id);
         return redirect(res, "/users");
       } catch (e) {
-        const body = await usersPage(user.id);
+        const body = await usersPage(user);
         return sendHtml(res, 200, layout({ title: "Users", active: "/users", user, body, flash: { kind: "bad", text: e.message } }));
       }
     }
