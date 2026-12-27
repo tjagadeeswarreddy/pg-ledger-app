@@ -631,34 +631,7 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
       </div>
     </header>
 
-    <section class="tenant-balance-summary card" aria-label="Outstanding balances">
-      <dl class="tenant-balance-values">
-        <div><dt>Rent outstanding</dt><dd class="${rentOutstanding ? "tenant-due-amount" : ""}">${money(rentOutstanding)}</dd></div>
-        <div><dt>Deposit outstanding</dt><dd class="${remainingDeposit ? "tenant-due-amount" : ""}">${money(remainingDeposit)}</dd></div>
-      </dl>
-      ${paymentDialog ? `<button type="button" class="btn primary" data-dialog="tenant-record-payment" aria-haspopup="dialog">
-        ${icon(ICON.pay)} Record payment</button>` : ""}
-    </section>
-
     <div class="tenant-profile-layout">
-      <div class="tenant-ledger">
-        <section class="card tenant-profile-panel" aria-labelledby="tenant-dues-title">
-          <div class="tenant-panel-heading"><h2 id="tenant-dues-title">${deposit ? "Rent and deposit dues" : "Rent charge history"}</h2></div>
-          ${addDueForm}
-          <table class="responsive tenant-ledger-table">
-            <thead><tr><th>Period</th><th class="num">Expected</th><th class="num">Outstanding</th><th>Status</th><th>Actions</th></tr></thead>
-            <tbody>${chargeRows || '<tr><td colspan="5" data-label="">No charges yet.</td></tr>'}</tbody>
-          </table>
-        </section>
-        <section class="card tenant-profile-panel" aria-labelledby="tenant-payments-title">
-          <div class="tenant-panel-heading"><h2 id="tenant-payments-title">Payments</h2></div>
-          <table class="responsive tenant-ledger-table">
-            <thead><tr><th>Date</th><th class="num">Amount</th><th>Via</th><th>Status</th><th>Actions</th></tr></thead>
-            <tbody>${paymentRows || '<tr><td colspan="5" data-label="">No payments yet.</td></tr>'}</tbody>
-          </table>
-        </section>
-      </div>
-
       <section class="card tenant-profile-panel tenant-contact" aria-labelledby="tenant-details-title">
         <div class="tenant-panel-heading"><h2 id="tenant-details-title">Details</h2></div>
         <div class="tenant-detail-fields">
@@ -700,6 +673,33 @@ export async function tenantProfilePage(id, { phoneInput } = {}) {
         </div>
         ${rentDialog}${refundDialog}
       </section>
+
+      <section class="tenant-balance-summary card" aria-label="Outstanding balances">
+        <dl class="tenant-balance-values">
+          <div><dt>Rent outstanding</dt><dd class="${rentOutstanding ? "tenant-due-amount" : ""}">${money(rentOutstanding)}</dd></div>
+          <div><dt>Deposit outstanding</dt><dd class="${remainingDeposit ? "tenant-due-amount" : ""}">${money(remainingDeposit)}</dd></div>
+        </dl>
+        ${paymentDialog ? `<button type="button" class="btn primary" data-dialog="tenant-record-payment" aria-haspopup="dialog">
+          ${icon(ICON.pay)} Record payment</button>` : ""}
+      </section>
+
+      <div class="tenant-ledger">
+        <section class="card tenant-profile-panel" aria-labelledby="tenant-dues-title">
+          <div class="tenant-panel-heading"><h2 id="tenant-dues-title">${deposit ? "Rent and deposit dues" : "Rent charge history"}</h2></div>
+          ${addDueForm}
+          <table class="responsive tenant-ledger-table">
+            <thead><tr><th>Period</th><th class="num">Expected</th><th class="num">Outstanding</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>${chargeRows || '<tr><td colspan="5" data-label="">No charges yet.</td></tr>'}</tbody>
+          </table>
+        </section>
+        <section class="card tenant-profile-panel" aria-labelledby="tenant-payments-title">
+          <div class="tenant-panel-heading"><h2 id="tenant-payments-title">Payments</h2></div>
+          <table class="responsive tenant-ledger-table">
+            <thead><tr><th>Date</th><th class="num">Amount</th><th>Via</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>${paymentRows || '<tr><td colspan="5" data-label="">No payments yet.</td></tr>'}</tbody>
+          </table>
+        </section>
+      </div>
     </div>
     ${paymentDialog}${vacateDialog}${noticeDialog}
     <script>

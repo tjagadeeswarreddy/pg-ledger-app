@@ -164,7 +164,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/floors" && req.method === "GET") {
-      const body = await floorsPage({ availability: url.searchParams.get("availability") });
+      const body = await floorsPage({
+        availability: url.searchParams.get("availability"),
+        floorId: url.searchParams.get("floorId"),
+        search: url.searchParams.get("q"),
+      });
       return sendHtml(res, 200, layout({ title: "Floors & Rooms", active: "/floors", user, body }));
     }
     if (path === "/floors" && req.method === "POST") {

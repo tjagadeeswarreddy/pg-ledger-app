@@ -126,11 +126,22 @@ async function login(page) {
   await shot(page, "03-floors.png");
   check("Floors page loads", (await page.content()).includes("Floors &amp; Rooms"));
   check("Desktop: floors page has no horizontal overflow", await noHOverflow(page));
+  const roomFilters = page.getByRole("form", { name: "Filter results" });
+  const firstFloor = await roomFilters.getByLabel("Floor", { exact: true }).locator('option').filter({ hasText: "Ground Floor" }).getAttribute("value");
+  await roomFilters.getByRole("searchbox", { name: "Room number" }).fill(" g02 ");
+  await roomFilters.getByLabel("Floor", { exact: true }).selectOption(firstFloor);
+  await roomFilters.getByLabel("Availability").selectOption("available");
+  await roomFilters.getByRole("button", { name: "Show results" }).click();
+  await page.waitForURL(/availability=available/);
+  check("Floors: exact room search can be combined with floor and bed availability",
+    await page.locator(".floor-room-link").allTextContents().then((labels) => labels.length === 1 && labels[0].trim() === "G02") &&
+    await page.getByText("1 matching room", { exact: true }).isVisible());
+  await page.goto(`${BASE}/floors`);
 
   // 4a. Clicking a room number navigates to the Tenants page filtered to just
   // that room's occupants, with a banner confirming the filter and a way to
   // clear it.
-  const g01Link = page.locator('td.mono a', { hasText: "G01" }).first();
+  const g01Link = page.getByRole("link", { name: "View tenants in room G01", exact: true });
   await g01Link.click();
   await page.waitForLoadState("networkidle");
   check("Clicking a room on Floors & Rooms opens the Tenants page filtered to that room", page.url().includes("/tenants") && page.url().includes("roomId="));
@@ -146,40 +157,44 @@ async function login(page) {
 
   // 4b. Room edit / delete / deactivate-reactivate on the Floors page.
   // Add a throwaway room with no tenant history — editing it, then hard-deleting it.
-  // Scoped to form[action="/floors/rooms"] specifically — every existing room
-  // row also has an (initially hidden) edit popover with its own same-named
-  // roomNo/sharingType/defaultRent fields, so an unscoped locator would be
-  // ambiguous across all of them plus the "+ Add room" form itself.
   const groundFloorCard = page.locator(".card", { has: page.locator("h2", { hasText: "Ground Floor" }) });
   const addRoomForm = groundFloorCard.locator('form[action="/floors/rooms"]');
-  await groundFloorCard.locator("summary", { hasText: "Add room" }).click();
+  const roomRow = (number) => page.locator(".room-table tbody tr").filter({
+    has: page.getByRole("link", { name: `View tenants in room ${number}`, exact: true }),
+  });
+  const roomAction = async (row, name) => {
+    await row.locator("summary").click();
+    await row.locator(".floor-actions-panel").getByRole("button", { name, exact: true }).click();
+  };
+  await groundFloorCard.getByRole("button", { name: "+ Add room", exact: true }).click();
   await addRoomForm.locator('input[name="roomNo"]').fill("T1");
   await addRoomForm.locator('select[name="sharingType"]').selectOption("2");
   await addRoomForm.locator('input[name="defaultRent"]').fill("5000");
   await addRoomForm.locator('button:has-text("Add")').click();
   await page.waitForLoadState("networkidle");
-  const t1Row = page.locator("table.responsive tbody tr", { has: page.locator("td.mono", { hasText: "T1" }) }).first();
+  const t1Row = roomRow("T1");
   check("New room T1 appears in the table", (await t1Row.count()) === 1);
 
-  await t1Row.locator('label[title="Edit room"]').click();
-  await shot(page, "34-room-edit-popover.png");
-  await t1Row.locator('.ie-form.popover input[name="roomNo"]').fill("T1-edit");
-  await t1Row.locator('.ie-form.popover select[name="sharingType"]').selectOption("3");
-  await t1Row.locator('.ie-form.popover input[name="defaultRent"]').fill("5500");
-  await t1Row.locator('.ie-form.popover button[title="Save"]').click();
+  await roomAction(t1Row, "Edit room");
+  await shot(page, "34-room-edit-dialog.png");
+  const editRoom = t1Row.getByRole("dialog");
+  await editRoom.getByLabel("Room number").fill("T1-edit");
+  await editRoom.getByLabel("Beds").selectOption("3");
+  await editRoom.getByLabel("Rent per bed (₹)").fill("5500");
+  await editRoom.getByRole("button", { name: "Save", exact: true }).click();
   await page.waitForLoadState("networkidle");
-  const t1EditedRow = page.locator("table.responsive tbody tr", { has: page.locator("td.mono", { hasText: "T1-edit" }) }).first();
+  const t1EditedRow = roomRow("T1-edit");
   const t1EditedText = await t1EditedRow.innerText();
-  check("Editing a room updates its room no., sharing, and rent", t1EditedText.includes("T1-edit") && t1EditedText.includes("3-sharing") && t1EditedText.includes("5,500"));
+  check("Editing a room updates its room no., sharing, and rent", t1EditedText.includes("T1-edit") && t1EditedText.includes("0 of 3 occupied") && t1EditedText.includes("5,500"));
 
-  page.once("dialog", (d) => d.accept());
-  await t1EditedRow.locator('button[title="Delete room"]').click();
+  await roomAction(t1EditedRow, "Remove room");
+  await t1EditedRow.getByRole("dialog").getByRole("button", { name: "Remove room", exact: true }).click();
   await page.waitForLoadState("networkidle");
-  check("Deleting a room with no tenant history removes it outright (hard delete)", (await page.content()).includes("T1-edit deleted") && (await page.locator("table.responsive tbody tr", { has: page.locator("td.mono", { hasText: "T1-edit" }) }).count()) === 0);
+  check("Deleting a room with no tenant history removes it outright (hard delete)", (await page.content()).includes("T1-edit deleted") && (await roomRow("T1-edit").count()) === 0);
 
   // Add a second room, assign + vacate a tenant in it, then delete it: this time
   // it should be DEACTIVATED (not removed), since it has tenant history to keep.
-  await groundFloorCard.locator("summary", { hasText: "Add room" }).click();
+  await groundFloorCard.getByRole("button", { name: "+ Add room", exact: true }).click();
   await addRoomForm.locator('input[name="roomNo"]').fill("T2");
   await addRoomForm.locator('select[name="sharingType"]').selectOption("1");
   await addRoomForm.locator('input[name="defaultRent"]').fill("9000");
@@ -201,27 +216,30 @@ async function login(page) {
   await page.waitForLoadState("networkidle");
 
   await page.goto(`${BASE}/floors`);
-  const t2Row = page.locator("table.responsive tbody tr", { has: page.locator("td.mono", { hasText: "T2" }) }).first();
-  page.once("dialog", (d) => d.accept());
-  await t2Row.locator('button[title="Delete room"]').click();
+  const t2Row = roomRow("T2");
+  await roomAction(t2Row, "Remove room");
+  await t2Row.getByRole("dialog").getByRole("button", { name: "Remove room", exact: true }).click();
   await page.waitForLoadState("networkidle");
   const flashText = await page.locator(".flash").innerText().catch(() => "");
   check("Deleting a room with past (vacated) tenant history deactivates it instead of removing it", flashText.includes("marked inactive"));
-  const t2InactiveRow = page.locator("table.responsive tbody tr", { has: page.locator("td.mono", { hasText: "T2" }) }).first();
-  check("Deactivated room shows an 'inactive' pill and a Reactivate icon", (await t2InactiveRow.innerText()).includes("inactive") && (await t2InactiveRow.locator('button[title="Reactivate room"]').count()) === 1);
+  const t2InactiveRow = roomRow("T2");
+  check("Deactivated room shows an Inactive status and offers Reactivate room",
+    (await t2InactiveRow.innerText()).includes("Inactive") && await t2InactiveRow.locator('form[action$="/reactivate"] button').count() === 1);
 
-  await t2InactiveRow.locator('button[title="Reactivate room"]').click();
+  await roomAction(t2InactiveRow, "Reactivate room");
   await page.waitForLoadState("networkidle");
-  const t2ReactivatedRow = page.locator("table.responsive tbody tr", { has: page.locator("td.mono", { hasText: "T2" }) }).first();
-  check("Reactivating a room clears the inactive pill and restores the Delete icon", !(await t2ReactivatedRow.innerText()).includes("inactive") && (await t2ReactivatedRow.locator('button[title="Delete room"]').count()) === 1);
+  const t2ReactivatedRow = roomRow("T2");
+  check("Reactivating a room clears Inactive status and offers Remove room",
+    !(await t2ReactivatedRow.innerText()).includes("Inactive") &&
+    await t2ReactivatedRow.locator('.floor-actions-panel button[data-floor-dialog^="room-remove-"]').count() === 1);
 
   // A room that's currently occupied refuses to delete at all.
-  const g01Row = page.locator("table.responsive tbody tr", { has: page.locator("td.mono", { hasText: "G01" }) }).first();
-  page.once("dialog", (d) => d.accept());
-  await g01Row.locator('button[title="Delete room"]').click();
+  const g01Row = roomRow("G01");
+  await roomAction(g01Row, "Remove room");
+  await g01Row.getByRole("dialog").getByRole("button", { name: "Remove room", exact: true }).click();
   await page.waitForLoadState("networkidle");
   const g01FlashText = await page.locator(".flash").innerText().catch(() => "");
-  check("Deleting an occupied room is refused with a clear error", g01FlashText.includes("active tenant") && (await page.locator("table.responsive tbody tr", { has: page.locator("td.mono", { hasText: "G01" }) }).count()) === 1);
+  check("Deleting an occupied room is refused with a clear error", g01FlashText.includes("active tenant") && (await roomRow("G01").count()) === 1);
 
   // 5. Tenants list
   await page.goto(`${BASE}/tenants`);
@@ -1161,16 +1179,20 @@ async function login(page) {
   check("Mobile: Pay popover opens without breaking the layout", await mOverdueRow.locator('.ie-form.popover select[name="mode"]').isVisible());
   await mOverdueRow.locator('.ie-form.popover label[title="Cancel"]').first().click();
 
-  // Floors & Rooms — the "+ Add room" / "+ Add floor" details-popovers reflow
-  // inline (not absolutely positioned), so they should never cause overflow.
+  // Floors & Rooms — compact room rows and the Add room dialog.
   await mpage.goto(`${BASE}/floors`);
   await mpage.waitForLoadState("networkidle");
   await shot(mpage, "27-mobile-floors.png");
   check("Mobile: floors page has no horizontal overflow", await noHOverflow(mpage));
-  check("Mobile: floor room tables render as stacked cards", !(await mpage.locator(".card table thead").first().isVisible()));
-  await mpage.locator("summary", { hasText: "Add room" }).first().click();
+  check("Mobile: floor room tables render as compact rows", !(await mpage.locator(".card table thead").first().isVisible()));
+  const floorToggle = mpage.locator(".floor-toggle").first();
+  await floorToggle.press("Enter");
+  check("Mobile: a floor can be collapsed from the keyboard", await floorToggle.getAttribute("aria-expanded") === "false" &&
+    !(await mpage.locator(".room-table").first().isVisible()));
+  await floorToggle.press("Enter");
+  await mpage.getByRole("button", { name: "+ Add room", exact: true }).first().click();
   await shot(mpage, "28-mobile-add-room-open.png");
-  check("Mobile: 'Add room' form opens without causing overflow", await noHOverflow(mpage));
+  check("Mobile: Add room dialog opens without causing overflow", await noHOverflow(mpage) && await mpage.getByRole("dialog").isVisible());
 
   // Tenants list + a tenant profile (with the new icon-based Void action)
   await mpage.goto(`${BASE}/tenants`);
@@ -1202,6 +1224,12 @@ async function login(page) {
   await mpage.waitForLoadState("networkidle");
   await shot(mpage, "30-mobile-tenant-profile.png");
   check("Mobile: tenant profile has no horizontal overflow", await noHOverflow(mpage));
+  check("Mobile: tenant details appear above balances and payments", await mpage.locator(".tenant-profile-layout").evaluate((profile) => {
+    const details = profile.querySelector(".tenant-contact").getBoundingClientRect();
+    const balances = profile.querySelector(".tenant-balance-summary").getBoundingClientRect();
+    const payments = profile.querySelector('[aria-labelledby="tenant-payments-title"]').getBoundingClientRect();
+    return details.bottom <= balances.top && balances.bottom <= payments.top;
+  }));
   const mVoidRow = mpage.locator("table.responsive tbody tr", { has: mpage.locator('button[title="Void this payment"]') }).first();
   if (await mVoidRow.count() > 0) {
     await mVoidRow.getByRole("button", { name: "Void this payment" }).click();
