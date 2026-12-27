@@ -1014,15 +1014,11 @@ async function login(page, { email, password } = LOGIN) {
 
   check("Sidebar links to Users", await page.locator('.sidebar a[href="/users"]').count() === 1);
 
-  // 21. Users — only the designated account can add a login.
+  // 21. Users — the designated account sees all users, and others see only their own devices.
   await page.goto(`${BASE}/users`);
   await page.waitForLoadState("networkidle");
   await shot(page, "38-users-list.png");
   const signedInRow = page.locator("table.responsive tbody tr", { hasText: LOGIN.email });
-  check("The signed-in user's row is visible without a self-delete action",
-    await signedInRow.locator('button[title="Remove login"]').count() === 0 &&
-    (await signedInRow.innerText()).toLowerCase().includes("(you)"));
-
   const manager = { email: "e2e-manager@pgledger.local", password: "a synthetic manager password" };
   const isDesignatedOwner = LOGIN.email === "jdthimma@gmail.com";
   const addLoginForm = page.locator('form[action="/users"]');
@@ -1038,6 +1034,9 @@ async function login(page, { email, password } = LOGIN) {
   }
 
   if (isDesignatedOwner) {
+    check("The designated account sees its own row without a self-delete action",
+      await signedInRow.locator('button[title="Remove login"]').count() === 0 &&
+      (await signedInRow.innerText()).toLowerCase().includes("(you)"));
     await addLoginForm.getByLabel("Name").fill("E2E Test Manager");
     await addLoginForm.getByLabel("Email").fill(manager.email);
     await addLoginForm.getByLabel("Password").fill(manager.password);
@@ -1062,6 +1061,10 @@ async function login(page, { email, password } = LOGIN) {
       const ownerSignOut = await signedInRow.locator("li", { hasText: "Current session" })
         .locator('form[action$="/sign-out"]').getAttribute("action");
       const ownerPath = ownerSignOut.split("/sessions/")[0];
+      await managerPage.goto(`${BASE}/users?sessions=${ownerPath.split("/").at(-1)}`);
+      check("A regular user receives only their own devices, even when requesting the owner's row",
+        await managerPage.getByRole("region", { name: "Your devices" }).getByText("Current session").isVisible() &&
+        await managerPage.locator("table").count() === 0 && !(await managerPage.content()).includes(LOGIN.email));
       const [removeOwner, signOutOwner] = await Promise.all([
         managerContext.request.post(`${BASE}${ownerPath}/delete`, { maxRedirects: 0 }),
         managerContext.request.post(`${BASE}${ownerSignOut}`, { headers: { Origin: BASE }, maxRedirects: 0 }),
@@ -1075,6 +1078,9 @@ async function login(page, { email, password } = LOGIN) {
     }
   } else {
     await checkCreateUserDenied(ctx, page);
+    check("The regular account sees its current device without a user directory",
+      await page.getByRole("region", { name: "Your devices" }).getByText("Current session").isVisible() &&
+      await page.locator("table").count() === 0);
   }
 
   const otherCtx = await browser.newContext({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:130.0) Gecko/20100101 Firefox/130.0" });
@@ -1082,10 +1088,10 @@ async function login(page, { email, password } = LOGIN) {
     const otherPage = await otherCtx.newPage();
     await login(otherPage);
     await page.reload();
-    const activeSessions = signedInRow.locator(".user-sessions");
+    const activeSessions = isDesignatedOwner ? signedInRow.locator(".user-sessions") : page.locator(".user-sessions");
     const summary = activeSessions.locator("summary");
     const sessionRows = activeSessions.locator("li");
-    await summary.click();
+    if (await activeSessions.getAttribute("open") === null) await summary.click();
     const countBefore = await sessionRows.count();
     const otherSession = sessionRows.filter({ hasText: "Firefox on Windows" }).first();
     check("Users: current session and other browser are listed with IST visit times",
@@ -1348,8 +1354,10 @@ async function login(page, { email, password } = LOGIN) {
 
   await mpage.goto(`${BASE}/users`);
   await mpage.waitForLoadState("networkidle");
-  const mobileSessions = mpage.locator(".user-sessions").first();
-  await mobileSessions.locator("summary").click();
+  const mobileSessions = isDesignatedOwner
+    ? mpage.locator("table.responsive tbody tr", { hasText: LOGIN.email }).locator(".user-sessions")
+    : mpage.locator(".user-sessions");
+  if (await mobileSessions.getAttribute("open") === null) await mobileSessions.locator("summary").click();
   await shot(mpage, "43-mobile-users.png");
   check("Mobile: expanded active sessions fit on the Users page", await noHOverflow(mpage) &&
     await mobileSessions.getByText("Current session", { exact: true }).isVisible());
