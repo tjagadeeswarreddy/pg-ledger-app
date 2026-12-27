@@ -4,6 +4,11 @@ import path from "node:path";
 import { ledgerDate, reportMonth } from "../src/period.js";
 
 const BASE = "http://localhost:3000";
+// Use a synthetic designated-owner fixture to cover the permitted add-login path.
+const LOGIN = {
+  email: process.env.PGLEDGER_E2E_EMAIL || "owner@pgledger.local",
+  password: process.env.PGLEDGER_E2E_PASSWORD || "change-me-123",
+};
 const SHOTS = "/tmp/pg-ledger-app/e2e/shots";
 const results = [];
 const today = ledgerDate();
@@ -27,10 +32,10 @@ async function noHOverflow(page) {
   return await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
 }
 
-async function login(page) {
+async function login(page, { email, password } = LOGIN) {
   await page.goto(`${BASE}/login`);
-  await page.fill('input[name="email"]', "owner@pgledger.local");
-  await page.fill('input[name="password"]', "change-me-123");
+  await page.fill('input[name="email"]', email);
+  await page.fill('input[name="password"]', password);
   await page.click('button[type="submit"]');
   await page.waitForURL(`${BASE}/dashboard`);
 }
@@ -48,7 +53,7 @@ async function login(page) {
   check("Login page loads", await page.locator("text=PG Ledger").count() > 0 || await page.locator("input[name=email]").count() > 0);
 
   // 2. Wrong password rejected
-  await page.fill('input[name="email"]', "owner@pgledger.local");
+  await page.fill('input[name="email"]', LOGIN.email);
   await page.fill('input[name="password"]', "wrong-pass");
   await page.click('button[type="submit"]');
   await page.waitForLoadState("networkidle");
@@ -72,8 +77,8 @@ async function login(page) {
   check("After 5 failed attempts, a 6th login for the same email is locked out", (await page.content()).includes("Too many failed attempts"));
 
   // 3. Correct login
-  await page.fill('input[name="email"]', "owner@pgledger.local");
-  await page.fill('input[name="password"]', "change-me-123");
+  await page.fill('input[name="email"]', LOGIN.email);
+  await page.fill('input[name="password"]', LOGIN.password);
   await page.click('button[type="submit"]');
   await page.waitForURL(`${BASE}/dashboard`);
   await shot(page, "02-dashboard.png");
@@ -992,8 +997,8 @@ async function login(page) {
   check("Legacy credentials never fill or submit the form", page.url().endsWith("/login") &&
     await page.locator('input[name="password"]').inputValue() === "");
 
-  await page.fill('input[name="email"]', "owner@pgledger.local");
-  await page.fill('input[name="password"]', "change-me-123");
+  await page.fill('input[name="email"]', LOGIN.email);
+  await page.fill('input[name="password"]', LOGIN.password);
   await page.check("#rememberMe");
   await page.click('button[type="submit"]');
   await page.waitForURL(`${BASE}/dashboard`);
@@ -1009,41 +1014,64 @@ async function login(page) {
 
   check("Sidebar links to Users", await page.locator('.sidebar a[href="/users"]').count() === 1);
 
-  // 21. Users — adding, listing, and removing additional owner/staff logins.
+  // 21. Users — only the designated account can add a login.
   await page.goto(`${BASE}/users`);
   await page.waitForLoadState("networkidle");
   await shot(page, "38-users-list.png");
-  check("Users page loads and shows the current owner login", (await page.content()).includes("owner@pgledger.local"));
+  const signedInRow = page.locator("table.responsive tbody tr", { hasText: LOGIN.email });
+  check("The signed-in user's row is visible without a self-delete action",
+    await signedInRow.locator('button[title="Remove login"]').count() === 0 &&
+    (await signedInRow.innerText()).toLowerCase().includes("(you)"));
 
-  await page.fill('form[action="/users"] input[name="name"]', "E2E Test Manager");
-  await page.fill('form[action="/users"] input[name="email"]', "e2e-manager@pgledger.local");
-  await page.fill('form[action="/users"] input[name="password"]', "a synthetic manager password");
-  await page.click('form[action="/users"] button[type="submit"]');
-  await page.waitForLoadState("networkidle");
-  await shot(page, "39-users-added.png");
-  check("Adding a login shows it in the Users list", (await page.content()).includes("e2e-manager@pgledger.local"));
+  const manager = { email: "e2e-manager@pgledger.local", password: "a synthetic manager password" };
+  const isDesignatedOwner = LOGIN.email === "jdthimma@gmail.com";
+  const addLoginForm = page.locator('form[action="/users"]');
+  check("The add-login form is visible only for the designated account", await addLoginForm.isVisible() === isDesignatedOwner);
 
-  // Duplicate email is rejected with a clear message, not a raw DB error.
-  await page.fill('form[action="/users"] input[name="name"]', "Duplicate Attempt");
-  await page.fill('form[action="/users"] input[name="email"]', "e2e-manager@pgledger.local");
-  await page.fill('form[action="/users"] input[name="password"]', "a synthetic duplicate password");
-  await page.click('form[action="/users"] button[type="submit"]');
-  await page.waitForLoadState("networkidle");
-  check("Adding a login with a duplicate email is rejected with a clear error", (await page.content()).includes("already exists"));
+  async function checkCreateUserDenied(context, signedInPage) {
+    const response = await context.request.post(`${BASE}/users`, { form: {
+      name: "Prohibited E2E login", email: "prohibited-e2e@pgledger.local", password: "a synthetic prohibited password",
+    }, maxRedirects: 0 });
+    check("A regular login can access Users but receives HTTP 403 when adding a user", response.status() === 403 &&
+      await signedInPage.getByRole("heading", { name: "Users" }).isVisible() &&
+      await signedInPage.locator('form[action="/users"]').count() === 0);
+  }
 
-  // The row for the signed-in owner shows "(you)" instead of a delete icon —
-  // there's no route that lets you remove the login you're currently using.
-  // "(you)" renders inside a .lbl span, which CSS uppercases — compare
-  // lower-cased innerText rather than the literal mixed-case string.
-  const ownerRow = page.locator("table.responsive tbody tr", { hasText: "owner@pgledger.local" });
-  check("The currently signed-in user's own row has no delete icon", await ownerRow.locator('button[title="Remove login"]').count() === 0 && (await ownerRow.innerText()).toLowerCase().includes("(you)"));
+  if (isDesignatedOwner) {
+    await addLoginForm.getByLabel("Name").fill("E2E Test Manager");
+    await addLoginForm.getByLabel("Email").fill(manager.email);
+    await addLoginForm.getByLabel("Password").fill(manager.password);
+    await addLoginForm.getByRole("button", { name: "Add login" }).click();
+    await page.waitForLoadState("networkidle");
+    await shot(page, "39-users-added.png");
+    check("The designated account can create a login", (await page.content()).includes(manager.email));
+
+    await addLoginForm.getByLabel("Name").fill("Duplicate Attempt");
+    await addLoginForm.getByLabel("Email").fill(manager.email);
+    await addLoginForm.getByLabel("Password").fill("a synthetic duplicate password");
+    await addLoginForm.getByRole("button", { name: "Add login" }).click();
+    await page.waitForLoadState("networkidle");
+    check("Adding a duplicate email is rejected with a clear error", (await page.content()).includes("already exists"));
+
+    const managerContext = await browser.newContext();
+    try {
+      const managerPage = await managerContext.newPage();
+      await login(managerPage, manager);
+      await managerPage.goto(`${BASE}/users`);
+      await checkCreateUserDenied(managerContext, managerPage);
+    } finally {
+      await managerContext.close();
+    }
+  } else {
+    await checkCreateUserDenied(ctx, page);
+  }
 
   const otherCtx = await browser.newContext({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:130.0) Gecko/20100101 Firefox/130.0" });
   try {
     const otherPage = await otherCtx.newPage();
     await login(otherPage);
     await page.reload();
-    const activeSessions = ownerRow.locator(".user-sessions");
+    const activeSessions = signedInRow.locator(".user-sessions");
     const summary = activeSessions.locator("summary");
     const sessionRows = activeSessions.locator("li");
     await summary.click();
@@ -1064,12 +1092,14 @@ async function login(page) {
     await otherCtx.close();
   }
 
-  const managerRow = page.locator("table.responsive tbody tr", { hasText: "e2e-manager@pgledger.local" });
-  page.once("dialog", (d) => d.accept());
-  await managerRow.locator('button[title="Remove login"]').click();
-  await page.waitForLoadState("networkidle");
-  await shot(page, "40-users-after-delete.png");
-  check("Removing a login takes it out of the list", !(await page.content()).includes("e2e-manager@pgledger.local"));
+  if (isDesignatedOwner) {
+    const managerRow = page.locator("table.responsive tbody tr", { hasText: manager.email });
+    page.once("dialog", (d) => d.accept());
+    await managerRow.locator('button[title="Remove login"]').click();
+    await page.waitForLoadState("networkidle");
+    await shot(page, "40-users-after-delete.png");
+    check("Removing a login takes it out of the list", !(await page.content()).includes(manager.email));
+  }
 
   await page.locator('.sidebar a[href="/complaints"]').click();
   const complaintForm = page.getByRole("form", { name: "Add complaint" });
