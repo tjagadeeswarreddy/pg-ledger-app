@@ -411,7 +411,7 @@ ${pagesDrawer(active, user)}
 </html>`;
 }
 
-export function loginPage({ error } = {}) {
+export function loginPage({ error, message } = {}) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -436,6 +436,7 @@ ${clearLegacyCredentials}
         <span style="font-weight:700;font-size:16px;">PG Ledger</span>
       </div>
       ${error ? `<div class="flash bad" style="margin-bottom:14px;">${escapeHtml(error)}</div>` : ""}
+      ${message ? `<div class="flash good" role="status" style="margin-bottom:14px;">${escapeHtml(message)}</div>` : ""}
       <form method="post" action="/login" id="loginForm" style="display:flex;flex-direction:column;gap:12px;">
         <label class="field"><span>Email</span><input type="email" name="email" autocomplete="username" required autofocus></label>
         <label class="field"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>

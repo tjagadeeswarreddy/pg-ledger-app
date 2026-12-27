@@ -1327,6 +1327,10 @@ export async function listUsers() {
   return query(`SELECT id, email, name, created_at FROM users ORDER BY id`);
 }
 
+export async function getUser(id) {
+  return one("SELECT id, email, name FROM users WHERE id = $1", [id]);
+}
+
 export async function createUser({ name, email, passwordHash }) {
   const dup = await one(`SELECT id FROM users WHERE email = ${lit(email)}`);
   if (dup) throw new Error(`A login for ${email} already exists.`);

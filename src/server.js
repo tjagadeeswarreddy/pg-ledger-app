@@ -3,7 +3,7 @@ import { URL } from "node:url";
 import { layout, loginPage } from "./render.js";
 import {
   login, logout, currentUser, parseCookies, hashPassword, rememberedSessionSeconds, revokeSession,
-  canManageUsers, canManageUserSessions,
+  canManageUsers, canManageUserSessions, changeUserPassword, PasswordError, minimumPasswordLength,
 } from "./auth.js";
 import * as repo from "./repo.js";
 import { ledgerDate, reportMonth } from "./period.js";
@@ -15,7 +15,7 @@ import { rentPage, chargeDetailPage } from "./pages/rent.js";
 import { accountsPage, accountDetailPage } from "./pages/accounts.js";
 import { expensesPage } from "./pages/expenses.js";
 import { complaintsPage } from "./pages/complaints.js";
-import { usersPage } from "./pages/users.js";
+import { usersPage, passwordPage } from "./pages/users.js";
 
 const PORT = Number(process.env.PORT) || 3000;
 const COOKIE_NAME = "pgl_session";
@@ -67,6 +67,7 @@ const formNotices = {
   "complaint-unavailable": { kind: "bad", text: "This complaint could not be found." },
   "session-signed-out": { kind: "good", text: "Session signed out." },
   "session-unavailable": { kind: "bad", text: "This session has expired or is no longer available." },
+  "password-reset": { kind: "good", text: "Password reset. The user has been signed out on all devices." },
 };
 
 function isDatabaseId(value) {
@@ -122,6 +123,9 @@ function tenantListFilters(params, defaultStatus = "active") {
 function isHttps(req) {
   return (req.socket && req.socket.encrypted === true) || String(req.headers["x-forwarded-proto"] || "").toLowerCase() === "https";
 }
+function isSameOrigin(req) {
+  return req.headers.origin === `${isHttps(req) ? "https" : "http"}://${req.headers.host}`;
+}
 function setSessionCookie(token, req, remember) {
   const maxAge = remember ? `; Max-Age=${rememberedSessionSeconds}` : "";
   return `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax${maxAge}${isHttps(req) ? "; Secure" : ""}`;
@@ -142,7 +146,8 @@ const server = http.createServer(async (req, res) => {
     // ---- Public route ----
     if (path === "/login" && req.method === "GET") {
       if (user) return redirect(res, "/dashboard");
-      return sendHtml(res, 200, loginPage());
+      const message = notice === "password-changed" ? "Password changed. Sign in with your new password." : undefined;
+      return sendHtml(res, 200, loginPage({ message }));
     }
     if (path === "/login" && req.method === "POST") {
       const form = await parseForm(req);
@@ -672,10 +677,39 @@ const server = http.createServer(async (req, res) => {
       const body = await usersPage(user, url.searchParams.get("sessions"));
       return sendHtml(res, 200, layout({ title: "Users", active: "/users", user, body, flash }));
     }
+    const passwordResetMatch = path.match(/^\/users\/(\d+)\/password$/);
+    if ((path === "/users/password" || passwordResetMatch) && ["GET", "POST"].includes(req.method)) {
+      if (passwordResetMatch && !canManageUsers(user)) {
+        return forbidden(res, "Only the designated account can reset another user's password.");
+      }
+      if (req.method === "POST" && !isSameOrigin(req)) return forbidden(res, "Open the Users page to manage passwords.");
+
+      const targetId = passwordResetMatch?.[1] || user.id;
+      const ownPassword = targetId === user.id;
+      const target = ownPassword ? user : isDatabaseId(targetId) && await repo.getUser(targetId);
+      const title = ownPassword ? "Change password" : "Reset password";
+      if (!target) {
+        return sendHtml(res, 404, layout({ title, active: "/users", user,
+          flash: { kind: "bad", text: "This login is no longer available." }, body: '<a class="btn" href="/users">Back to Users</a>' }));
+      }
+      const renderPasswordPage = (status, flash) => sendHtml(res, status,
+        layout({ title, active: "/users", user, body: passwordPage(target, ownPassword), flash }));
+      if (req.method === "GET") return renderPasswordPage(200);
+
+      const form = await parseForm(req);
+      try {
+        await changeUserPassword(user, targetId, form);
+      } catch (error) {
+        if (error instanceof PasswordError) return renderPasswordPage(error.status, { kind: "bad", text: error.message });
+        console.error("[auth] password update failed", error.code || error.name);
+        return renderPasswordPage(500, { kind: "bad", text: "The password could not be saved. Try again." });
+      }
+      return ownPassword ? redirect(res, "/login?notice=password-changed", clearSessionCookie(req))
+        : redirect(res, "/users?notice=password-reset");
+    }
     const revokeMatch = path.match(/^\/users\/(\d+)\/sessions\/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\/sign-out$/);
     if (revokeMatch && req.method === "POST") {
-      const origin = `${isHttps(req) ? "https" : "http"}://${req.headers.host}`;
-      if (req.headers.origin !== origin) return forbidden(res, "Open the Users page to sign out a session.");
+      if (!isSameOrigin(req)) return forbidden(res, "Open the Users page to sign out a session.");
       const [, userId, sessionId] = revokeMatch;
       if (!canManageUserSessions(user, userId)) return forbidden(res, "Only the designated account can sign out another user's sessions.");
       const revoked = isDatabaseId(userId) && await revokeSession(userId, sessionId);
@@ -686,7 +720,7 @@ const server = http.createServer(async (req, res) => {
       if (!canManageUsers(user)) return forbidden(res, "Only the designated account can add logins.");
       const form = await parseForm(req);
       try {
-        if (String(form.password || "").length < 15) throw new Error("Password needs to be at least 15 characters.");
+        if (String(form.password || "").length < minimumPasswordLength) throw new Error(`Password needs to be at least ${minimumPasswordLength} characters.`);
         await repo.createUser({ name: form.name, email: form.email, passwordHash: hashPassword(form.password) });
         return redirect(res, "/users");
       } catch (e) {

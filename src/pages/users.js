@@ -1,5 +1,5 @@
 import { escapeHtml, icon, ICON, pill } from "../render.js";
-import { canManageUsers, canManageUserSessions, listActiveSessions } from "../auth.js";
+import { canManageUsers, canManageUserSessions, listActiveSessions, minimumPasswordLength, maximumNewPasswordLength } from "../auth.js";
 import * as repo from "../repo.js";
 
 const visitTime = new Intl.DateTimeFormat("en-IN", {
@@ -33,7 +33,7 @@ function sessionList(userId, sessions, currentUser, open) {
 }
 
 export async function usersPage(currentUser, openUserId) {
-  const heading = `<div class="toolbar"><h1>Users</h1></div>`;
+  const heading = `<div class="toolbar"><h1>Users</h1><a class="btn" href="/users/password">Change password</a></div>`;
   if (!canManageUsers(currentUser)) {
     const ownSessions = await listActiveSessions(currentUser);
     return `${heading}
@@ -56,10 +56,13 @@ export async function usersPage(currentUser, openUserId) {
       <td data-label="Email" class="user-email">${escapeHtml(u.email)}</td>
       <td data-label="Added">${String(u.created_at).slice(0, 10)}</td>
       <td data-label="" class="user-session-cell">${sessionList(u.id, sessionsByUser.get(u.id) || [], currentUser, u.id === openUserId)}</td>
-      <td data-label="">${u.id === currentUser.id ? `<span class="lbl">(you)</span>` : ""}
-        ${u.id !== currentUser.id ? `<form method="post" action="/users/${u.id}/delete" onsubmit="return confirm('Remove this login? This user will no longer be able to sign in.');" style="display:inline;">
-          <button type="submit" class="icon-btn bad" title="Remove login">${icon(ICON.x, 13)}</button>
-        </form>` : ""}</td>
+      <td data-label="">${u.id === currentUser.id ? `<span class="lbl">(you)</span>` : `
+        <div class="row-actions">
+          <a class="btn small" href="/users/${u.id}/password">Reset password</a>
+          <form method="post" action="/users/${u.id}/delete" onsubmit="return confirm('Remove this login? This user will no longer be able to sign in.');">
+            <button type="submit" class="icon-btn bad" title="Remove login">${icon(ICON.x, 13)}</button>
+          </form>
+        </div>`}</td>
     </tr>`).join("");
 
   return `${heading}
@@ -71,7 +74,7 @@ export async function usersPage(currentUser, openUserId) {
           <label class="field"><span>Name</span><input name="name" required></label>
           <label class="field"><span>Email</span><input type="email" name="email" required></label>
         </div>
-        <label class="field"><span>Password</span><input type="password" name="password" minlength="15" autocomplete="new-password" required></label>
+        <label class="field"><span>Password</span><input type="password" name="password" minlength="${minimumPasswordLength}" autocomplete="new-password" required></label>
         <div style="font-size:12px;color:var(--ink-faint);">
           Create a separate login for someone who helps manage the property.
         </div>
@@ -86,4 +89,25 @@ export async function usersPage(currentUser, openUserId) {
       </table>
     </div>
   `;
+}
+
+export function passwordPage(target, ownPassword) {
+  const title = ownPassword ? "Change password" : "Reset password";
+  const action = ownPassword ? "/users/password" : `/users/${target.id}/password`;
+
+  return `
+    <div class="toolbar"><h1>${title}</h1><a class="btn" href="/users">Back to Users</a></div>
+    <div class="card" style="padding:18px 20px;max-width:460px;">
+      ${ownPassword ? "" : `<p style="margin:0 0 14px;">Set a new password for <strong>${escapeHtml(target.name)}</strong> (${escapeHtml(target.email)}).</p>`}
+      <form method="post" action="${action}" style="display:flex;flex-direction:column;gap:14px;">
+        <label class="field"><span>Your current password</span><input type="password" name="currentPassword" autocomplete="current-password" required></label>
+        <label class="field"><span>New password</span><input type="password" name="newPassword" autocomplete="new-password"
+          minlength="${minimumPasswordLength}" maxlength="${maximumNewPasswordLength}" aria-describedby="new-password-length" required></label>
+        <p id="new-password-length" style="font-size:12.5px;color:var(--ink-soft);margin:-8px 0 0;">Use ${minimumPasswordLength} to ${maximumNewPasswordLength} characters.</p>
+        <label class="field"><span>Confirm new password</span><input type="password" name="confirmPassword" autocomplete="new-password"
+          maxlength="${maximumNewPasswordLength}" required></label>
+        <p style="font-size:12.5px;color:var(--ink-soft);margin:0;">${ownPassword ? "You’ll be signed out on all devices after changing your password." : "This signs the user out on all devices."}</p>
+        <div><button type="submit" class="btn primary">${title}</button></div>
+      </form>
+    </div>`;
 }
