@@ -135,10 +135,11 @@ export async function currentUser(token, userAgent) {
   return user;
 }
 
-export async function listActiveSessions(currentSessionId) {
+export async function listActiveSessions(user) {
   return query(`SELECT session_id, user_id, device_label, extract(epoch FROM last_seen_at) AS last_seen_epoch
-                FROM sessions WHERE expires_at > now()
-                ORDER BY (session_id = $1) DESC, last_seen_at DESC NULLS LAST, expires_at DESC`, [currentSessionId]);
+                FROM sessions WHERE expires_at > now() AND ($2::boolean OR user_id = $3)
+                ORDER BY (session_id = $1) DESC, last_seen_at DESC NULLS LAST, expires_at DESC`,
+    [user.session_id, canManageUsers(user), user.id]);
 }
 
 export async function revokeSession(userId, sessionId) {

@@ -33,8 +33,17 @@ function sessionList(userId, sessions, currentUser, open) {
 }
 
 export async function usersPage(currentUser, openUserId) {
-  const [users, sessions] = await Promise.all([repo.listUsers(), listActiveSessions(currentUser.session_id)]);
-  const canManage = canManageUsers(currentUser);
+  const heading = `<div class="toolbar"><h1>Users</h1></div>`;
+  if (!canManageUsers(currentUser)) {
+    const ownSessions = await listActiveSessions(currentUser);
+    return `${heading}
+      <section class="card" style="padding:16px 20px;max-width:560px;" aria-labelledby="own-devices-heading">
+        <h2 id="own-devices-heading">Your devices</h2>
+        ${sessionList(currentUser.id, ownSessions, currentUser, true)}
+      </section>`;
+  }
+
+  const [users, sessions] = await Promise.all([repo.listUsers(), listActiveSessions(currentUser)]);
   const sessionsByUser = new Map();
   for (const session of sessions) {
     if (!sessionsByUser.has(session.user_id)) sessionsByUser.set(session.user_id, []);
@@ -48,17 +57,14 @@ export async function usersPage(currentUser, openUserId) {
       <td data-label="Added">${String(u.created_at).slice(0, 10)}</td>
       <td data-label="" class="user-session-cell">${sessionList(u.id, sessionsByUser.get(u.id) || [], currentUser, u.id === openUserId)}</td>
       <td data-label="">${u.id === currentUser.id ? `<span class="lbl">(you)</span>` : ""}
-        ${canManage && u.id !== currentUser.id ? `<form method="post" action="/users/${u.id}/delete" onsubmit="return confirm('Remove this login? This user will no longer be able to sign in.');" style="display:inline;">
+        ${u.id !== currentUser.id ? `<form method="post" action="/users/${u.id}/delete" onsubmit="return confirm('Remove this login? This user will no longer be able to sign in.');" style="display:inline;">
           <button type="submit" class="icon-btn bad" title="Remove login">${icon(ICON.x, 13)}</button>
         </form>` : ""}</td>
     </tr>`).join("");
 
-  return `
-    <div class="toolbar">
-      <h1>Users</h1>
-    </div>
+  return `${heading}
 
-    ${canManage ? `<div class="card" style="padding:18px 20px;margin-bottom:18px;max-width:560px;">
+    <div class="card" style="padding:18px 20px;margin-bottom:18px;max-width:560px;">
       <h2>Add a login</h2>
       <form method="post" action="/users" style="display:flex;flex-direction:column;gap:14px;">
         <div class="grid2">
@@ -71,7 +77,7 @@ export async function usersPage(currentUser, openUserId) {
         </div>
         <div><button type="submit" class="btn primary">Add login</button></div>
       </form>
-    </div>` : ""}
+    </div>
 
     <div class="card" style="padding:6px 20px;">
       <table class="responsive">
