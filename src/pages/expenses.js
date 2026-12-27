@@ -1,7 +1,7 @@
 import { money, escapeHtml, icon, ICON, monthFilter, requestIdField } from "../render.js";
 import * as repo from "../repo.js";
 import { ledgerDate, reportMonth } from "../period.js";
-import { investmentCategory, investmentCategoryMaxLength, isInvestmentCategory, spendingFilter, spendingLabels } from "../spending.js";
+import { expenseSpendingType, investmentCategory, investmentCategoryMaxLength, spendingFilter, spendingLabels } from "../spending.js";
 
 function spendingSelect(selected) {
   const options = Object.entries(spendingLabels).map(([value, label]) =>
@@ -9,22 +9,16 @@ function spendingSelect(selected) {
   return `<label class="field"><span>Spending type</span><select name="spendingType">${options}</select></label>`;
 }
 
-function categoryFields(category = "", investmentDetail = "") {
-  const isInvestment = isInvestmentCategory(category);
+function categoryFields(spendingType, category = "", investmentDetail = "") {
+  const isInvestment = spendingType === "investment";
   return `
-    <div data-personal-category hidden>
-      <label class="field"><span>Personal category</span><select disabled>
-        <option value="">Custom category</option>
-        <option value="${escapeHtml(isInvestment ? category : investmentCategory)}"${isInvestment ? " selected" : ""}>${investmentCategory}</option>
-      </select></label>
-    </div>
-    <div data-custom-category>
-      <label class="field"><span>Category</span><input name="category" value="${escapeHtml(category)}" required
+    <div data-custom-category${isInvestment ? " hidden" : ""}>
+      <label class="field"><span>Category</span><input name="category" value="${isInvestment ? "" : escapeHtml(category)}" required${isInvestment ? " disabled" : ""}
         ${category ? "" : 'placeholder="Enter a category" style="width:180px;"'}></label>
     </div>
-    <div data-investment-category hidden>
+    <div data-investment-category${isInvestment ? "" : " hidden"}>
       <label class="field"><span>Investment category</span><input name="investmentCategory" list="investment-categories"
-        value="${escapeHtml(investmentDetail)}" maxlength="${investmentCategoryMaxLength}" placeholder="Optional" disabled></label>
+        value="${escapeHtml(investmentDetail)}" maxlength="${investmentCategoryMaxLength}" placeholder="Optional"${isInvestment ? "" : " disabled"}></label>
     </div>`;
 }
 
@@ -46,12 +40,13 @@ export async function expensesPage({ accountId, month, spending } = {}) {
 
   const rows = expenses.map((e) => {
     const cb = `exp-edit-${e.id}`;
+    const spendingType = expenseSpendingType(e.spending_type, e.category);
     const acctOptionsForRow = accounts.filter((a) => a.id === e.account_id || activeAccounts.includes(a)).map((a) => `<option value="${a.id}" ${Number(a.id) === Number(e.account_id) ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("");
     return `
     <tr>
       <td data-label="Date">${e.expense_date}</td>
       <td data-label="Category">${escapeHtml(e.category)}${e.investment_category ? `<div class="lbl">${escapeHtml(e.investment_category)}</div>` : ""}</td>
-      <td data-label="Spending type">${spendingLabels[e.spending_type]}</td>
+      <td data-label="Spending type">${spendingLabels[spendingType]}</td>
       <td class="num" data-label="Amount">${money(e.amount)}</td>
       <td data-label="Account"><a href="${href(e.account_id)}">${escapeHtml(e.account_name)}</a></td>
       <td data-label="Note">${escapeHtml(e.note || "")}</td>
@@ -69,8 +64,8 @@ export async function expensesPage({ accountId, month, spending } = {}) {
           <form method="post" action="/expenses/${e.id}/edit" class="ie-form popover">
             <input type="hidden" name="redirectTo" value="${redirectTo}">
             <label class="field"><span>Date</span><input type="date" name="expenseDate" value="${e.expense_date}" required></label>
-            ${spendingSelect(e.spending_type)}
-            ${categoryFields(e.category, e.investment_category)}
+            ${spendingSelect(spendingType)}
+            ${categoryFields(spendingType, e.category, e.investment_category)}
             <label class="field"><span>Amount</span><input type="number" name="amount" value="${e.amount}" required></label>
             <label class="field"><span>Account</span><select name="accountId">${acctOptionsForRow}</select></label>
             <label class="field"><span>Note</span><input name="note" value="${escapeHtml(e.note || "")}"></label>
@@ -111,7 +106,7 @@ export async function expensesPage({ accountId, month, spending } = {}) {
           <input type="hidden" name="reportMonth" value="${period.month}">
           <label class="field"><span>Date</span><input type="date" name="expenseDate" value="${ledgerDate()}" required></label>
           ${spendingSelect(selectedSpending || "pg")}
-          ${categoryFields()}
+          ${categoryFields(selectedSpending)}
           <label class="field"><span>Amount</span><input type="number" name="amount" required style="width:120px;"></label>
           <label class="field"><span>Paid from</span><select name="accountId">${accountOptions}</select></label>
           <label class="field"><span>Note</span><input name="note" style="width:220px;"></label>
@@ -133,29 +128,23 @@ export async function expensesPage({ accountId, month, spending } = {}) {
       ${investmentCategories.map(({ label }) => `<option value="${escapeHtml(label)}"></option>`).join("")}
     </datalist>
     <script>
-      for (const picker of document.querySelectorAll('[data-personal-category]')) {
-        const preset = picker.querySelector('select');
-        const spending = preset.form.elements.namedItem('spendingType');
-        const custom = preset.form.querySelector('[data-custom-category]');
+      for (const custom of document.querySelectorAll('[data-custom-category]')) {
         const field = custom.querySelector('input');
-        const investment = preset.form.querySelector('[data-investment-category]');
+        const spending = field.form.elements.namedItem('spendingType');
+        const investment = field.form.querySelector('[data-investment-category]');
         const investmentField = investment.querySelector('input');
 
         function updateCategory() {
-          const personal = spending.value === 'personal';
-          const usePreset = personal && preset.value !== '';
-          const needsInvestmentCategory = personal && (usePreset || field.value.trim().toLowerCase() === ${JSON.stringify(investmentCategory.toLowerCase())});
-          picker.hidden = !personal;
-          preset.disabled = !personal;
-          preset.name = usePreset ? 'category' : '';
-          custom.hidden = usePreset;
-          field.disabled = usePreset;
+          const isInvestment = spending.value === 'investment';
+          const needsInvestmentCategory = isInvestment || (spending.value === 'personal' &&
+            field.value.trim().toLowerCase() === ${JSON.stringify(investmentCategory.toLowerCase())});
+          custom.hidden = isInvestment;
+          field.disabled = isInvestment;
           investment.hidden = !needsInvestmentCategory;
           investmentField.disabled = !needsInvestmentCategory;
         }
 
         spending.addEventListener('change', updateCategory);
-        preset.addEventListener('change', updateCategory);
         field.addEventListener('input', updateCategory);
         updateCategory();
       }

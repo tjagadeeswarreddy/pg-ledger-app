@@ -847,12 +847,15 @@ async function login(page) {
   check("Personal spending is saved and shown separately", await personalExpenseRow.locator('td[data-label="Spending type"]').innerText() === "Personal spending");
 
   await page.locator("summary:has-text('Log an expense')").click();
-  await expenseForm.getByRole("combobox", { name: "Personal category" }).selectOption({ label: "Investment" });
+  await expenseForm.getByRole("combobox", { name: "Spending type" }).selectOption("investment");
   await expenseForm.getByLabel("Investment category", { exact: true }).fill("E2E Investment Category");
   await expenseForm.locator('input[name="amount"]').fill("450");
   await expenseForm.getByRole("button", { name: "Save", exact: true }).click();
   const investmentRow = page.getByRole("row", { name: /E2E Investment Category/ });
-  check("Selecting Investment saves the category on a personal expense", await investmentRow.locator('td[data-label="Spending type"]').innerText() === "Personal spending");
+  check("Selecting Investments saves the category and opens the Investments filter",
+    new URL(page.url()).searchParams.get("spending") === "investment" &&
+    await investmentRow.locator('td[data-label="Spending type"]').innerText() === "Investments" &&
+    await personalExpenseRow.count() === 0);
 
   await page.goto(`${BASE}/accounts`);
   await cashFlow.getByRole("combobox", { name: "Spending", exact: true }).selectOption("personal");

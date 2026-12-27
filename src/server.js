@@ -4,7 +4,7 @@ import { layout, loginPage } from "./render.js";
 import { login, logout, currentUser, parseCookies, hashPassword, rememberedSessionSeconds } from "./auth.js";
 import * as repo from "./repo.js";
 import { ledgerDate, reportMonth } from "./period.js";
-import { spendingFilter } from "./spending.js";
+import { spendingFilter, expenseSpendingType } from "./spending.js";
 import { dashboardPage } from "./pages/dashboard.js";
 import { floorsPage } from "./pages/floors.js";
 import { tenantsListPage, tenantNewPage, tenantProfilePage, tenantEditPage } from "./pages/tenants.js";
@@ -589,7 +589,8 @@ const server = http.createServer(async (req, res) => {
           investmentCategory: form.investmentCategory });
         const accountId = isDatabaseId(form.filterAccountId) ? form.accountId : null;
         return redirect(res, expenseReportPath({
-          expenseDate: form.expenseDate, accountId, spendingType: spendingFilter(form.filterSpending) ? spendingType : null,
+          expenseDate: form.expenseDate, accountId,
+          spendingType: spendingFilter(form.filterSpending) ? expenseSpendingType(spendingType, form.category) : null,
         }));
       } catch (e) {
         const body = await expensesPage({ accountId: form.filterAccountId, month: form.reportMonth, spending: form.filterSpending });
@@ -606,7 +607,7 @@ const server = http.createServer(async (req, res) => {
         return redirect(res, expenseReportPath({
           expenseDate: expense.expense_date,
           accountId: isDatabaseId(filters.accountId) ? expense.account_id : null,
-          spendingType: spendingFilter(filters.spending) ? expense.spending_type : null,
+          spendingType: spendingFilter(filters.spending) ? expenseSpendingType(expense.spending_type, expense.category) : null,
         }));
       } catch (e) {
         const body = await expensesPage(filters);
