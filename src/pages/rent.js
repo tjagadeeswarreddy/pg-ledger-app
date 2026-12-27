@@ -164,7 +164,7 @@ export async function rentPage({ year, month, floorId, billing, search = "", due
           <form method="post" action="/rent/${c.id}/edit-amount" class="ie-form">
             <input type="hidden" name="year" value="${year}"><input type="hidden" name="month" value="${month}">
             <input type="hidden" name="redirectTo" value="${rowRedirect}">
-            <input type="number" name="amount" value="${exp}" class="ie-input" required>
+            <input type="number" name="amount" min="${paid}" step="1" value="${exp}" class="ie-input" required>
             <button type="submit" class="icon-btn good" title="Save">${icon(ICON.check, 13)}</button>
             <label for="${cb}" class="icon-btn bad" title="Cancel">${icon(ICON.x, 13)}</label>
           </form>
@@ -517,7 +517,7 @@ export async function chargeDetailPage(id, { floorId, billing, search, due, undo
       <form method="post" action="/rent/${c.id}/edit-amount" style="display:flex;flex-direction:column;gap:14px;">
         <input type="hidden" name="year" value="${c.period_year}"><input type="hidden" name="month" value="${c.period_month}">
         <input type="hidden" name="redirectTo" value="${redirectTo}">
-        <label class="field"><span>New amount due</span><input type="number" name="amount" value="${exp}" required></label>
+        <label class="field"><span>New amount due</span><input type="number" name="amount" min="${paid}" step="1" value="${exp}" required></label>
         <label class="field"><span>Reason</span><input name="reason" placeholder="e.g. prorated for partial month"></label>
         <div><button class="btn" type="submit">${icon(ICON.check, 14)} Save amount</button></div>
       </form>

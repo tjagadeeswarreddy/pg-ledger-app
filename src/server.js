@@ -59,6 +59,9 @@ const formNotices = {
   "payment-edit-failed": { kind: "bad", text: "Payment was not updated. Check the amount and receiving account, then try again." },
   "charge-saved": { kind: "good", text: "Charge added." },
   "charge-failed": { kind: "bad", text: "Charge was not added. Check the date, amount and any existing charge for this period." },
+  "charge-edited": { kind: "good", text: "Amount due updated." },
+  "charge-edit-failed": { kind: "bad", text: "The amount due could not be updated. Review the charge and try again." },
+  "charge-below-payments": { kind: "bad", text: "The amount due cannot be lower than the amount already collected." },
   "rent-carried": { kind: "good", text: "The unpaid balance was moved to this month." },
   "rent-carry-failed": { kind: "bad", text: "The balance could not be moved. Review the remaining amount and try again." },
   "phone-saved": { kind: "good", text: "Tenant phone number updated." },
@@ -533,12 +536,15 @@ const server = http.createServer(async (req, res) => {
     const editAmountMatch = path.match(/^\/rent\/(\d+)\/edit-amount$/);
     if (editAmountMatch && req.method === "POST") {
       const form = await parseForm(req);
+      const fallback = `/rent/charge/${editAmountMatch[1]}`;
       try {
         await repo.editChargeAmount(editAmountMatch[1], form.amount, form.reason || "Amount corrected by owner");
+        return redirect(res, localRedirect(fallback, form.redirectTo, "charge-edited"));
       } catch (e) {
         console.error("edit-amount:", e.message);
+        const notice = e.code === "CHARGE_BELOW_PAYMENTS" ? "charge-below-payments" : "charge-edit-failed";
+        return redirect(res, localRedirect(fallback, form.redirectTo, notice));
       }
-      return redirect(res, form.redirectTo || `/rent?year=${form.year}&month=${form.month}`);
     }
     const reinstateMatch = path.match(/^\/rent\/(\d+)\/reinstate$/);
     if (reinstateMatch && req.method === "POST") {

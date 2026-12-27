@@ -19,7 +19,7 @@ function roomFields({ room_no = "", sharing_type = 4, default_rent = "" } = {}) 
   return `
     <label class="field"><span>Room number</span><input name="roomNo" value="${escapeHtml(room_no)}" required></label>
     <label class="field"><span>Beds</span><select name="sharingType">${shares}</select></label>
-    <label class="field"><span>Rent per bed (₹)</span><input type="number" name="defaultRent" value="${escapeHtml(default_rent)}" required></label>`;
+    <label class="field"><span>Rent per bed (₹)</span><input type="number" name="defaultRent" min="0" step="1" value="${escapeHtml(default_rent)}" required></label>`;
 }
 
 function actionsDisclosure(label, actions) {

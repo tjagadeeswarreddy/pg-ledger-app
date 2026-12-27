@@ -22,6 +22,10 @@ function incomeDifference(income) {
     </details>`;
 }
 
+function coveragePercent(applied, expected) {
+  return expected > 0 ? Math.min(100, Math.floor(100 * applied / expected)) : 0;
+}
+
 export async function dashboardPage() {
   const today = ledgerDate();
   const period = reportMonth(today.slice(0, 7));
@@ -31,24 +35,30 @@ export async function dashboardPage() {
 
   const [emptyRooms, floors, payments, upcoming, onNotice, rentActions, checkoutCount] = await Promise.all([
     repo.getEmptyRooms(), repo.floorPerformance(year, month), repo.recentPayments(period, 6),
-    repo.upcomingDues(3), repo.tenantsOnNotice(period), repo.rentActionCounts(today), repo.upcomingCheckoutCount(today),
+    repo.upcomingDues(3, today), repo.tenantsOnNotice(period), repo.rentActionCounts(today), repo.upcomingCheckoutCount(today),
   ]);
   const kpis = await repo.dashboardKpis(year, month, floors);
 
-  const pct = kpis.expected ? Math.round((kpis.collected / kpis.expected) * 100) : 0;
+  const pct = coveragePercent(kpis.applied, kpis.expected);
 
   let totalExpected = 0, totalActual = 0;
   const floorRows = floors.map((f) => {
     const exp = Number(f.expected), act = Number(f.actual);
-    const out = Math.max(exp - act, 0);
+    const applied = Number(f.applied);
+    const outstanding = Number(f.outstanding);
     const diff = act - exp;
     totalExpected += exp;
     totalActual += act;
-    const barPct = exp ? Math.min(100, Math.round((act / exp) * 100)) : 0;
-    const barColor = out === 0 ? "var(--good)" : (act / (exp || 1) > 0.75 ? "var(--warn)" : "var(--bad)");
+    const barPct = coveragePercent(applied, exp);
+    const barColor = barPct === 100 ? "var(--good)" : (barPct >= 75 ? "var(--warn)" : "var(--bad)");
     return `<tr>
       <td data-label="Floor"><a href="/rent?year=${year}&amp;month=${month}&amp;floorId=${f.id}">${escapeHtml(f.name)}</a></td>
-      <td data-label="Collected"><div class="barbg"><div class="barfill" style="width:${barPct}%;background:${barColor};"></div></div></td>
+      <td data-label="Collected">
+        <div class="barbg" role="progressbar" aria-label="Rent covered on ${escapeHtml(f.name)}" aria-valuenow="${barPct}">
+          <div class="barfill" style="width:${barPct}%;background:${barColor};"></div>
+        </div>
+        ${applied < act && outstanding > 0 ? `<div class="lbl" style="margin-top:4px;">${money(outstanding)} outstanding</div>` : ""}
+      </td>
       <td class="num" data-label="Expected">${money(exp)}</td>
       <td class="num" data-label="Actual">${money(act)}</td>
       <td class="num" data-label="Difference" style="color:${diff < 0 ? "var(--bad)" : diff > 0 ? "var(--good)" : "var(--ink-faint)"};">${diff > 0 ? "+" : ""}${money(diff)}</td>
@@ -141,7 +151,7 @@ export async function dashboardPage() {
       <div class="card" style="padding:16px 18px;">
         <div class="lbl">Collected against this month</div>
         <div class="mono" style="font-weight:600;margin-top:8px;">${money(kpis.collected)}</div>
-        <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;">of ${money(kpis.expected)} · ${pct}%</div>
+        <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;">of ${money(kpis.expected)} · ${pct}% covered</div>
       </div>
       <div class="card" style="padding:16px 18px;">
         <div class="lbl">Outstanding on this month’s rent</div>
