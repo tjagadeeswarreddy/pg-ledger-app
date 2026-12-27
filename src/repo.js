@@ -621,21 +621,20 @@ export async function paymentsForCharge(chargeId) {
     ORDER BY p.pay_date DESC, p.id DESC`);
 }
 
-// A tenant's own rent charge history (most recent first), each row carrying
-// how much has actually been paid against it — same paid_amount computation
-// as getChargeDetail/listChargesForMonth — so the tenant profile page can
-// show a real Paid/Partial/Overdue status instead of just echoing the raw
-// 'active'/'waived' DB column (which looks like "Active" for every unpaid
-// due too, and says nothing about whether it's been collected).
+// Show recent rent history plus any older balance that can still be collected.
 export async function listChargesForTenant(tenantId, limit = 12) {
   return query(`
-    SELECT rc.*, ${rentDueDateSql} AS due_date, paid.amount AS paid_amount, ${rentCarryColumns}
-    FROM rent_charges rc JOIN tenants t ON t.id = rc.tenant_id
-    ${rentPaymentTotalSql}
-    ${rentCarryJoins}
-    WHERE rc.tenant_id = ${Number(tenantId)} AND rc.charge_type = 'rent'
-    ORDER BY rc.period_year DESC, rc.period_month DESC, rc.service_date DESC NULLS LAST, rc.id DESC
-    LIMIT ${Number(limit)}`);
+    WITH history AS (
+      SELECT rc.*, ${rentDueDateSql} AS due_date, paid.amount AS paid_amount, ${rentCarryColumns},
+        row_number() OVER (ORDER BY rc.period_year DESC, rc.period_month DESC, rc.service_date DESC NULLS LAST, rc.id DESC) AS history_position
+      FROM rent_charges rc JOIN tenants t ON t.id = rc.tenant_id
+      ${rentPaymentTotalSql}
+      ${rentCarryJoins}
+      WHERE rc.tenant_id = $1 AND rc.charge_type = 'rent'
+    )
+    SELECT * FROM history
+    WHERE history_position <= $2 OR (status = 'active' AND expected_amount > paid_amount)
+    ORDER BY history_position`, [tenantId, limit]);
 }
 
 export async function getTenantDeposit(tenantId) {

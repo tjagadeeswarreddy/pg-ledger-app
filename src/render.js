@@ -97,22 +97,40 @@ export function icon(path, size = 15) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 }
 
-// A payment row's "Void" action — the icon-btn + checkbox-hack popover used
-// on the Rent Collection pages (chargeDetailPage) and the tenant profile's
-// payment history table, so both places share one consistent, icon-based
-// interaction instead of a plain text button. `redirectTo` sends the owner
-// back to whichever page they voided from.
-export function voidPaymentCell(p, { tenantId, redirectTo }) {
+export function actionDialog({ id, title, action, fields, submit, danger = false }) {
+  return `<dialog id="${id}" class="action-dialog" aria-labelledby="${id}-title">
+    <h2 id="${id}-title">${escapeHtml(title)}</h2>
+    <form method="post" action="${action}">
+      ${fields}
+      <div class="action-dialog-footer">
+        <button class="btn" type="submit" formmethod="dialog" formnovalidate>Cancel</button>
+        <button class="btn ${danger ? "danger" : "primary"}" type="submit" title="${escapeHtml(submit)}">${escapeHtml(submit)}</button>
+      </div>
+    </form>
+  </dialog>`;
+}
+
+export function dialogIconButton(id, title, glyph, { danger = false, chargeId } = {}) {
+  return `<button type="button" class="icon-btn ${danger ? "bad" : "ghost"}" data-dialog="${id}"${chargeId ? ` data-charge="${chargeId}"` : ""}
+    aria-haspopup="dialog" aria-label="${escapeHtml(title)}" title="${escapeHtml(title)}">${icon(glyph, 14)}</button>`;
+}
+
+export function voidPaymentCell(p, { tenantId, redirectTo, useDialog = false }) {
   if (p.status === "voided") return "";
   const cb = `void-${p.id}`;
+  const action = `/payments/${p.id}/void`;
+  const fields = `<input type="hidden" name="tenantId" value="${tenantId}">
+    <input type="hidden" name="redirectTo" value="${redirectTo}">
+    <label class="field"><span>Reason</span><input name="reason" placeholder="e.g. cheque bounced"></label>`;
+  if (useDialog) return dialogIconButton(cb, "Void this payment", ICON.x, { danger: true }) +
+    actionDialog({ id: cb, title: "Void payment", action, fields, submit: "Confirm void", danger: true });
+
   return `
     <div class="inline-edit">
       <input type="checkbox" id="${cb}" class="ie-toggle">
       <span class="ie-view"><label for="${cb}" class="icon-btn bad" title="Void this payment">${icon(ICON.x, 13)}</label></span>
-      <form method="post" action="/payments/${p.id}/void" class="ie-form popover">
-        <input type="hidden" name="tenantId" value="${tenantId}">
-        <input type="hidden" name="redirectTo" value="${redirectTo}">
-        <label class="field"><span>Reason</span><input name="reason" placeholder="e.g. cheque bounced"></label>
+      <form method="post" action="${action}" class="ie-form popover">
+        ${fields}
         <div class="popover-actions">
           <button type="submit" class="icon-btn bad" title="Confirm void">${icon(ICON.check, 13)}</button>
           <label for="${cb}" class="icon-btn ghost" title="Cancel">${icon(ICON.x, 13)}</label>
@@ -126,23 +144,28 @@ export function voidPaymentCell(p, { tenantId, redirectTo }) {
 // Since editPayment() only ever touches the one payment row passed in, this
 // only affects that single leg — if the tenant paid across two accounts,
 // the other payment (a separate row) is left completely alone.
-export function editPaymentCell(p, accounts, { tenantId, redirectTo }) {
+export function editPaymentCell(p, accounts, { tenantId, redirectTo, useDialog = false }) {
   if (p.status === "voided") return "";
   const cb = `editpay-${p.id}`;
   const acctOptions = accounts.map((a) => `<option value="${a.id}"${Number(a.id) === Number(p.account_id) ? " selected" : ""}>${escapeHtml(a.name)}</option>`).join("");
   const modes = [["upi", "UPI"], ["cash", "Cash"], ["bank_transfer", "Bank transfer"], ["cheque", "Cheque"]]
     .map(([v, label]) => `<option value="${v}"${v === p.mode ? " selected" : ""}>${label}</option>`).join("");
+  const action = `/payments/${p.id}/edit`;
+  const fields = `<input type="hidden" name="tenantId" value="${tenantId}">
+    <input type="hidden" name="redirectTo" value="${redirectTo}">
+    <label class="field"><span>Amount</span><input type="number" name="amount" value="${p.amount}" required></label>
+    <label class="field"><span>Account</span><select name="accountId">${acctOptions}</select></label>
+    <label class="field"><span>Mode</span><select name="mode">${modes}</select></label>
+    <label class="field"><span>Reason (optional)</span><input name="reason" placeholder="e.g. wrong account picked"></label>`;
+  if (useDialog) return dialogIconButton(cb, "Edit this payment", ICON.pencil) +
+    actionDialog({ id: cb, title: "Edit payment", action, fields, submit: "Save" });
+
   return `
     <div class="inline-edit">
       <input type="checkbox" id="${cb}" class="ie-toggle">
       <span class="ie-view"><label for="${cb}" class="icon-btn" title="Edit this payment">${icon(ICON.pencil, 13)}</label></span>
-      <form method="post" action="/payments/${p.id}/edit" class="ie-form popover">
-        <input type="hidden" name="tenantId" value="${tenantId}">
-        <input type="hidden" name="redirectTo" value="${redirectTo}">
-        <label class="field"><span>Amount</span><input type="number" name="amount" value="${p.amount}" required></label>
-        <label class="field"><span>Account</span><select name="accountId">${acctOptions}</select></label>
-        <label class="field"><span>Mode</span><select name="mode">${modes}</select></label>
-        <label class="field"><span>Reason (optional)</span><input name="reason" placeholder="e.g. wrong account picked"></label>
+      <form method="post" action="${action}" class="ie-form popover">
+        ${fields}
         <div class="popover-actions">
           <button type="submit" class="icon-btn good" title="Save">${icon(ICON.check, 13)}</button>
           <label for="${cb}" class="icon-btn ghost" title="Cancel">${icon(ICON.x, 13)}</label>
@@ -520,6 +543,106 @@ export const BASE_CSS = `
   .daily-income-receipts > li { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:start;
     gap:8px; padding:6px 0; overflow-wrap:anywhere; }
   .daily-income-empty { margin:0; padding:8px 0 14px; color:var(--ink-soft); }
+  .user-email { overflow-wrap:anywhere; }
+  .user-sessions > summary { width:fit-content; min-height:36px; padding:8px 0; cursor:pointer;
+    color:var(--accent); font-weight:600; }
+  .user-sessions > ul { margin:2px 0 4px; padding:0 10px; list-style:none; background:var(--surface);
+    border:1px solid var(--line); border-radius:8px; }
+  .user-sessions li { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:center;
+    gap:8px; padding:8px 0; }
+  .user-sessions li + li { border-top:1px solid var(--line); }
+  .user-sessions .btn { min-height:36px; white-space:nowrap; }
+  .session-visit { display:block; margin-top:2px; font-size:12px; color:var(--ink-soft); }
+  .tenant-page-heading { margin-bottom:18px; }
+  .tenant-page-heading h1 { margin:0; }
+  .tenant-back { display:inline-flex; align-items:center; gap:6px; min-height:36px; margin-bottom:4px;
+    color:var(--accent); text-decoration:none; font-size:13px; font-weight:600; }
+  .tenant-create { max-width:760px; }
+  .tenant-form-section { min-width:0; padding:14px 22px 0; margin:20px 0; border:0; }
+  .tenant-form-section legend { padding:0; font-size:15px; font-weight:700; }
+  .tenant-create .field, .tenant-create .field input, .tenant-create .field select { min-width:0; }
+  .tenant-create .field input, .tenant-create .field select { min-height:40px; }
+  .tenant-form-hint { margin:6px 0 0; color:var(--ink-soft); font-size:12.5px; }
+  .tenant-create-extra { border-top:1px solid var(--line); }
+  .tenant-create-extra > summary { padding:13px 22px; cursor:pointer; font-size:13px; font-weight:600; }
+  .tenant-create-extra > summary span { margin-left:6px; font-size:12px; color:var(--ink-soft); font-weight:400; }
+  .tenant-create-extra > .grid2 { padding:0 22px 18px; }
+  .tenant-create-footer { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; padding:12px 22px;
+    border-top:1px solid var(--line); background:var(--surface); border-radius:0 0 10px 10px; }
+  .tenant-create .btn:disabled, .action-dialog .btn:disabled { opacity:.6; cursor:default; }
+
+  .tenant-profile-header { display:flex; flex-wrap:wrap; gap:12px 20px; justify-content:space-between; align-items:flex-start; }
+  .tenant-profile-title, .tenant-profile-controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .tenant-profile-title h1 { overflow-wrap:anywhere; }
+  .tenant-profile-meta { margin:4px 0 0; color:var(--ink-soft); font-size:13px; }
+  .tenant-profile-controls .btn { min-height:38px; }
+  .tenant-more { position:relative; }
+  .tenant-more-panel { position:absolute; right:0; top:calc(100% + 6px); z-index:12; display:grid; gap:6px;
+    min-width:152px; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--surface);
+    box-shadow:0 6px 16px rgba(20,24,19,.14); }
+  .tenant-more-panel .btn { width:100%; justify-content:flex-start; white-space:nowrap; }
+  .tenant-balance-summary { display:flex; align-items:center; justify-content:space-between; gap:16px;
+    padding:16px 20px; margin-bottom:16px; }
+  .tenant-balance-values { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px 20px; margin:0; }
+  .tenant-balance-values > div + div { padding-inline-start:20px; border-inline-start:1px solid var(--line); }
+  .tenant-balance-values dt { color:var(--ink-soft); font-size:13px; font-weight:600; }
+  .tenant-balance-values dd { margin:3px 0 0; font-size:26px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .tenant-balance-summary > .btn { white-space:nowrap; min-height:42px; }
+  .tenant-due-amount { color:var(--bad); }
+  .tenant-zero-amount { color:var(--ink-soft); }
+  .tenant-profile-layout { display:grid; grid-template-columns:minmax(0, 1fr); gap:16px; align-items:start; }
+  .tenant-ledger { min-width:0; display:grid; gap:16px; }
+  .tenant-profile-panel { min-width:0; padding:14px 16px; }
+  .tenant-panel-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
+  .tenant-panel-heading h2 { margin:0; }
+  .tenant-detail-fields { display:grid; gap:12px; font-size:13.5px; overflow-wrap:anywhere; }
+  .tenant-detail-fields .lbl { color:var(--ink-soft); }
+  .tenant-refund-detail { margin-top:6px; }
+  .tenant-ledger-table td.num, .tenant-nowrap, .tenant-carry-link { white-space:nowrap; }
+  .tenant-ledger-table td, .tenant-ledger-table th { padding-inline:7px; }
+  .tenant-ledger-table th:last-child { text-align:right; }
+  .tenant-ledger-table .row-actions { flex-wrap:wrap; justify-content:flex-end; }
+  .tenant-ledger-table .row-actions .icon-btn { width:32px; height:32px; }
+  .tenant-table-note { margin-top:2px; color:var(--ink-soft); font-size:11.5px; white-space:normal; }
+  .action-dialog { width:min(420px, calc(100vw - 28px)); max-height:calc(100dvh - 32px); padding:20px;
+    overflow:auto; border:1px solid var(--line); border-radius:12px; background:var(--surface); color:var(--ink); }
+  .action-dialog::backdrop { background:rgba(20,24,19,.45); }
+  .action-dialog form { display:grid; gap:12px; }
+  .action-dialog .field, .action-dialog :is(input, select) { min-width:0; }
+  .action-dialog .field :is(input, select), .action-dialog .btn { min-height:42px; }
+  .action-dialog-footer { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
+  .tenant-create :focus-visible, .tenant-profile-header :focus-visible, .tenant-balance-summary :focus-visible,
+  .tenant-profile-layout :focus-visible, .action-dialog :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  @media (min-width:1180px) {
+    .tenant-profile-layout { grid-template-columns:minmax(0, 1fr) minmax(220px, 26%); }
+  }
+  @media (max-width:860px) {
+    .tenant-create .grid2 { gap:10px; }
+    .tenant-create .tenant-room-fields { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+    .tenant-room-fields .field:first-child { grid-column:1 / -1; }
+    .tenant-room-fields .field:nth-child(3) { grid-column:2; grid-row:2; }
+    .tenant-room-fields .field:last-child { grid-column:1 / -1; }
+    .tenant-create .tenant-billing-fields { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+    .tenant-billing-fields .field:last-child { grid-column:1 / -1; }
+    .tenant-create .field :is(input, select) { min-height:42px; font-size:16px; scroll-margin-bottom:155px; }
+    .tenant-form-section { padding:10px 14px 0; margin:12px 0; }
+    .tenant-create-extra > summary { padding-inline:14px; }
+    .tenant-create-extra > .grid2 { padding-inline:14px; }
+    .tenant-create-footer { position:sticky; bottom:64px; z-index:5; padding:9px 14px 18px;
+      box-shadow:0 -3px 9px rgba(20,24,19,.06); }
+    .tenant-create-footer .btn, .tenant-profile-controls .btn { min-height:44px; }
+    .tenant-create-footer .primary { flex:1; }
+  }
+  @media (max-width:700px) {
+    .tenant-balance-summary { flex-direction:column; align-items:stretch; gap:12px; padding:14px; }
+    .tenant-balance-values { gap:8px 12px; }
+    .tenant-balance-values > div + div { padding-inline-start:12px; }
+    .tenant-balance-values dd { font-size:clamp(16px, 6vw, 24px); overflow-wrap:anywhere; }
+    .tenant-balance-summary > .btn { min-height:44px; }
+    .tenant-profile-panel { padding:12px; }
+    .tenant-ledger-table .row-actions .icon-btn, .tenant-detail-fields button.icon-btn { width:40px; height:40px; }
+    .tenant-ledger-table .tenant-carry-link { min-height:40px; }
+  }
   #account-month-summary { scroll-margin-top:12px; }
   @media (max-width:700px) {
     .cash-flow { padding:14px; }
@@ -748,6 +871,7 @@ export const BASE_CSS = `
     table.responsive td::before { content: attr(data-label); font-family:'IBM Plex Mono'; font-size:10.5px;
       letter-spacing:.06em; text-transform:uppercase; color:var(--ink-faint); font-weight:600; text-align:left; }
     table.responsive td[data-label=""]::before { content:none; }
+    table.responsive td.user-session-cell { display:block; text-align:left; }
     table.responsive td.hide-mobile { display:none !important; }
     table.responsive td.card-id-cell { display:block; text-align:left; padding-bottom:6px; }
     table.responsive td.card-id-cell::before { content:none; }

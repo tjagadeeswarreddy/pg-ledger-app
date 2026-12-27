@@ -16,6 +16,12 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TIMESTAMPTZ NOT NULL
 );
 
+-- The public session ID identifies a row for revocation without exposing the login token.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS session_id UUID NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS device_label TEXT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
+CREATE UNIQUE INDEX IF NOT EXISTS sessions_session_id_unique ON sessions (session_id);
+
 CREATE TABLE IF NOT EXISTS floors (
   id SERIAL PRIMARY KEY,
   name TEXT NOT NULL,
