@@ -67,7 +67,7 @@ const formNotices = {
   "complaint-unavailable": { kind: "bad", text: "This complaint could not be found." },
   "session-signed-out": { kind: "good", text: "Session signed out." },
   "session-unavailable": { kind: "bad", text: "This session has expired or is no longer available." },
-  "password-reset": { kind: "good", text: "Password reset. The user has been signed out on all devices." },
+  "password-reset": { kind: "good", text: "Password reset. The user must choose a new password at their next sign-in." },
 };
 
 function isDatabaseId(value) {
@@ -145,7 +145,7 @@ const server = http.createServer(async (req, res) => {
 
     // ---- Public route ----
     if (path === "/login" && req.method === "GET") {
-      if (user) return redirect(res, "/dashboard");
+      if (user) return redirect(res, user.mustChangePassword ? "/users/password" : "/dashboard");
       const message = notice === "password-changed" ? "Password changed. Sign in with your new password." : undefined;
       return sendHtml(res, 200, loginPage({ message }));
     }
@@ -155,7 +155,7 @@ const server = http.createServer(async (req, res) => {
         const remember = form.remember === "on";
         const result = await login(form.email || "", form.password || "", remember, req.headers["user-agent"]);
         if (!result) return sendHtml(res, 401, loginPage({ error: "Incorrect email or password." }));
-        return redirect(res, "/dashboard", setSessionCookie(result.token, req, remember));
+        return redirect(res, result.mustChangePassword ? "/users/password" : "/dashboard", setSessionCookie(result.token, req, remember));
       } catch (e) {
         // login() throws only for the rate-limit lockout — everything else
         // (wrong password, unknown email) is a plain `null` handled above.
@@ -168,6 +168,10 @@ const server = http.createServer(async (req, res) => {
     }
     // ---- Everything else requires a signed-in user ----
     if (!user) return redirect(res, "/login");
+    if (user.mustChangePassword && path !== "/users/password") {
+      if (req.method === "GET" || req.method === "HEAD") return redirect(res, "/users/password");
+      return forbidden(res, "Change your password before using PG Ledger.");
+    }
 
     if (path === "/" && req.method === "GET") return redirect(res, "/dashboard");
 

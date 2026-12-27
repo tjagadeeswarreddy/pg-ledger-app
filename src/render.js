@@ -382,7 +382,7 @@ ${clearLegacyCredentials}
 </head>
 <body class="ledger-root">
 <div style="display:flex;min-height:100vh;">
-  <div class="sidebar">
+  ${user?.mustChangePassword ? "" : `<div class="sidebar">
     <div style="display:flex;align-items:center;gap:9px;padding:0 6px;">
       <div style="width:26px;height:26px;border-radius:6px;background:var(--accent);display:flex;align-items:center;justify-content:center;">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.5 12 4l8 7.5"/><path d="M6 10v9a1 1 0 0 0 1 1h3v-6h4v6h3a1 1 0 0 0 1-1v-9"/></svg>
@@ -399,14 +399,13 @@ ${clearLegacyCredentials}
         <button type="submit" class="linkbtn">Sign out</button>
       </form>
     </div>
-  </div>
+  </div>`}
   <div class="main">
     ${flash ? `<div class="flash ${flash.kind || "good"}" role="${flash.kind === "bad" ? "alert" : "status"}">${escapeHtml(flash.text)}</div>` : ""}
     ${body}
   </div>
 </div>
-${bottomBar(active)}
-${pagesDrawer(active, user)}
+${user?.mustChangePassword ? "" : bottomBar(active) + pagesDrawer(active, user)}
 </body>
 </html>`;
 }

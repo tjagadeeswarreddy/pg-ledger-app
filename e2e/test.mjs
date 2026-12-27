@@ -32,12 +32,12 @@ async function noHOverflow(page) {
   return await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
 }
 
-async function login(page, { email, password } = LOGIN) {
+async function login(page, { email, password } = LOGIN, destination = "/dashboard") {
   await page.goto(`${BASE}/login`);
   await page.fill('input[name="email"]', email);
   await page.fill('input[name="password"]', password);
   await page.click('button[type="submit"]');
-  await page.waitForURL(`${BASE}/dashboard`);
+  await page.waitForURL(`${BASE}${destination}`);
 }
 
 (async () => {
@@ -1099,7 +1099,19 @@ async function login(page, { email, password } = LOGIN) {
       await page.waitForURL(`${BASE}/users?notice=password-reset`);
       await managerPage.goto(`${BASE}/users`);
       check("An owner reset ends the affected user's session", managerPage.url() === `${BASE}/login`);
-      await login(managerPage, { ...manager, password: resetPassword });
+      await login(managerPage, { ...manager, password: resetPassword }, "/users/password");
+      await managerPage.goto(`${BASE}/users`);
+      check("A reset password requires a change before opening other app pages",
+        managerPage.url() === `${BASE}/users/password` && await managerPage.getByLabel("Temporary password", { exact: true }).isVisible());
+
+      const permanentPassword = "a synthetic replacement after reset";
+      await managerPage.getByLabel("Temporary password", { exact: true }).fill(resetPassword);
+      await managerPage.getByLabel("New password", { exact: true }).fill(permanentPassword);
+      await managerPage.getByLabel("Confirm new password", { exact: true }).fill(permanentPassword);
+      await managerPage.getByRole("button", { name: "Change password", exact: true }).click();
+      await managerPage.waitForURL(`${BASE}/login?notice=password-changed`);
+      await login(managerPage, { ...manager, password: permanentPassword });
+      check("Replacing the temporary password restores dashboard access", managerPage.url() === `${BASE}/dashboard`);
     } finally {
       await managerContext.close();
     }

@@ -94,19 +94,22 @@ export async function usersPage(currentUser, openUserId) {
 export function passwordPage(target, ownPassword) {
   const title = ownPassword ? "Change password" : "Reset password";
   const action = ownPassword ? "/users/password" : `/users/${target.id}/password`;
+  const requiredChange = ownPassword && target.mustChangePassword;
 
   return `
-    <div class="toolbar"><h1>${title}</h1><a class="btn" href="/users">Back to Users</a></div>
+    <div class="toolbar"><h1>${title}</h1>${requiredChange ? '<form method="post" action="/logout"><button class="btn" type="submit">Sign out</button></form>'
+      : '<a class="btn" href="/users">Back to Users</a>'}</div>
     <div class="card" style="padding:18px 20px;max-width:460px;">
+      ${requiredChange ? '<p style="margin:0 0 14px;">Your password was reset. Choose a new one to continue to PG Ledger.</p>' : ""}
       ${ownPassword ? "" : `<p style="margin:0 0 14px;">Set a new password for <strong>${escapeHtml(target.name)}</strong> (${escapeHtml(target.email)}).</p>`}
       <form method="post" action="${action}" style="display:flex;flex-direction:column;gap:14px;">
-        <label class="field"><span>Your current password</span><input type="password" name="currentPassword" autocomplete="current-password" required></label>
+        <label class="field"><span>${requiredChange ? "Temporary password" : "Your current password"}</span><input type="password" name="currentPassword" autocomplete="current-password" required></label>
         <label class="field"><span>New password</span><input type="password" name="newPassword" autocomplete="new-password"
           minlength="${minimumPasswordLength}" maxlength="${maximumNewPasswordLength}" aria-describedby="new-password-length" required></label>
         <p id="new-password-length" style="font-size:12.5px;color:var(--ink-soft);margin:-8px 0 0;">Use ${minimumPasswordLength} to ${maximumNewPasswordLength} characters.</p>
         <label class="field"><span>Confirm new password</span><input type="password" name="confirmPassword" autocomplete="new-password"
           maxlength="${maximumNewPasswordLength}" required></label>
-        <p style="font-size:12.5px;color:var(--ink-soft);margin:0;">${ownPassword ? "You’ll be signed out on all devices after changing your password." : "This signs the user out on all devices."}</p>
+        <p style="font-size:12.5px;color:var(--ink-soft);margin:0;">${ownPassword ? "You’ll be signed out on all devices after changing your password." : "The user will be signed out on all devices and must choose a new password at their next sign-in."}</p>
         <div><button type="submit" class="btn primary">${title}</button></div>
       </form>
     </div>`;
